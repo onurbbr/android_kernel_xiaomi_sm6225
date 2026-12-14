@@ -1,0 +1,3192 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: media: import the khaje camera drivers
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/camera-kernel
+
+This patch records the local state of camera-kernel: the 74 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+Ported to 7.3: 7.3 removed in_irq(); the interrupt checks ask in_hardirq().
+diff --git a/tree/Kbuild b/tree/Kbuild
+index 906d5b1..0e414cd 100755
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -54,7 +54,7 @@ LINUXINCLUDE +=                                 \
+ ccflags-$(CONFIG_MSM_GLOBAL_SYNX) += -I$(KERNEL_ROOT)/drivers/media/platform/msm/synx
+ 
+ # After creating lists, add content of 'ccflags-m' variable to 'ccflags-y' one.
+-ccflags-y += ${ccflags-m}
++ccflags-y += ${ccflags-m} -fstrict-flex-arrays=0
+ 
+ camera-y := \
+ 	drivers/cam_req_mgr/cam_req_mgr_core.o \
+@@ -205,6 +205,7 @@ camera-$(CONFIG_SPECTRA_SENSOR) += \
+ 	drivers/cam_sensor_module/cam_sensor_io/cam_sensor_qup_i2c.o \
+ 	drivers/cam_sensor_module/cam_sensor_io/cam_sensor_spi.o \
+ 	drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.o \
++	drivers/wl2866d/wl2866d.o \
+ 	drivers/cam_sensor_module/cam_res_mgr/cam_res_mgr.o
+ 
+ camera-$(CONFIG_LEDS_QPNP_FLASH_V2) += \
+diff --git a/tree/config/holi.mk b/tree/config/holi.mk
+index 5da8238..8e37bc7 100755
+--- a/tree/config/holi.mk
++++ b/tree/config/holi.mk
+@@ -5,17 +5,14 @@ CONFIG_SPECTRA_ISP := y
+ CONFIG_SPECTRA_OPE := y
+ CONFIG_SPECTRA_TFE := y
+ CONFIG_SPECTRA_SENSOR := y
+-CONFIG_SPECTRA_OPLUS := y
+-OPLUS_FEATURE_CAMERA_COMMON := y
+-CONFIG_CAMERA_FLASH_PWM := y
+-CONFIG_LEDS_QPNP_FLASH_V2 := y
++CONFIG_SPECTRA_OPLUS := n
++OPLUS_FEATURE_CAMERA_COMMON := n
++CONFIG_CAMERA_FLASH_PWM := n
++CONFIG_LEDS_QTI_FLASH := y
+ 
+ # Flags to pass into C preprocessor
+ ccflags-y += -DCONFIG_SPECTRA_ISP=1
+ ccflags-y += -DCONFIG_SPECTRA_OPE=1
+ ccflags-y += -DCONFIG_SPECTRA_TFE=1
+ ccflags-y += -DCONFIG_SPECTRA_SENSOR=1
+-ccflags-y += -DCONFIG_SPECTRA_OPLUS=1
+-ccflags-y += -DOPLUS_FEATURE_CAMERA_COMMON=1
+-ccflags-y += -DCONFIG_CAMERA_FLASH_PWM=1
+-ccflags-y += -DCONFIG_LEDS_QPNP_FLASH_V2=1
+\ No newline at end of file
++ccflags-y += -DCONFIG_LEDS_QTI_FLASH=1
+diff --git a/tree/drivers/cam_cdm/cam_cdm_hw_core.c b/tree/drivers/cam_cdm/cam_cdm_hw_core.c
+index b3cf981..236473e 100755
+--- a/tree/drivers/cam_cdm/cam_cdm_hw_core.c
++++ b/tree/drivers/cam_cdm/cam_cdm_hw_core.c
+@@ -1206,7 +1206,7 @@ static void cam_hw_cdm_work(struct work_struct *work)
+ 
+ 	payload = container_of(work, struct cam_cdm_work_payload, work);
+ 	if (!payload) {
+-		CAM_ERR(CAM_CDM, "NULL payload");
++		CAM_DBG(CAM_CDM, "NULL payload");
+ 		return;
+ 	}
+ 
+@@ -1367,7 +1367,7 @@ static void cam_hw_cdm_work(struct work_struct *work)
+ #ifdef OPLUS_FEATURE_CAMERA_COMMON
+ 		CAM_DBG(CAM_CDM, "NULL payload");
+ #else
+-		CAM_ERR(CAM_CDM, "NULL payload");
++		CAM_DBG(CAM_CDM, "NULL payload");
+ #endif
+ 	}
+ 	kfree(payload);
+@@ -2143,7 +2143,7 @@ int cam_hw_cdm_probe(struct platform_device *pdev)
+ 
+ 		init_completion(&cdm_core->bl_fifo[i].bl_complete);
+ 
+-		len = strlcpy(work_q_name, cdm_core->name,
++		len = strscpy(work_q_name, cdm_core->name,
+ 				sizeof(cdm_core->name));
+ 		snprintf(work_q_name + len, sizeof(work_q_name) - len, "%d", i);
+ 		cdm_core->bl_fifo[i].work_queue = alloc_workqueue(work_q_name,
+@@ -2169,7 +2169,7 @@ int cam_hw_cdm_probe(struct platform_device *pdev)
+ 	cpas_parms.cell_index = cdm_hw->soc_info.index;
+ 	cpas_parms.dev = &pdev->dev;
+ 	cpas_parms.userdata = cdm_hw_intf;
+-	strlcpy(cpas_parms.identifier, cdm_hw->soc_info.label_name,
++	strscpy(cpas_parms.identifier, cdm_hw->soc_info.label_name,
+ 		CAM_HW_IDENTIFIER_LENGTH);
+ 	rc = cam_cpas_register_client(&cpas_parms);
+ 	if (rc) {
+@@ -2303,7 +2303,7 @@ release_mem:
+ 	return rc;
+ }
+ 
+-int cam_hw_cdm_remove(struct platform_device *pdev)
++void cam_hw_cdm_remove(struct platform_device *pdev)
+ {
+ 	int rc = -EBUSY, i;
+ 	struct cam_hw_info *cdm_hw = NULL;
+@@ -2313,7 +2313,7 @@ int cam_hw_cdm_remove(struct platform_device *pdev)
+ 	cdm_hw_intf = platform_get_drvdata(pdev);
+ 	if (!cdm_hw_intf) {
+ 		CAM_ERR(CAM_CDM, "Failed to get dev private data");
+-		return rc;
++		return;
+ 	}
+ 
+ 	cdm_hw = cdm_hw_intf->hw_priv;
+@@ -2321,7 +2321,7 @@ int cam_hw_cdm_remove(struct platform_device *pdev)
+ 		CAM_ERR(CAM_CDM,
+ 			"Failed to get hw private data for type=%d idx=%d",
+ 			cdm_hw_intf->hw_type, cdm_hw_intf->hw_idx);
+-		return rc;
++		return;
+ 	}
+ 
+ 	cdm_core = cdm_hw->core_info;
+@@ -2329,26 +2329,26 @@ int cam_hw_cdm_remove(struct platform_device *pdev)
+ 		CAM_ERR(CAM_CDM,
+ 			"Failed to get hw core data for type=%d idx=%d",
+ 			cdm_hw_intf->hw_type, cdm_hw_intf->hw_idx);
+-		return rc;
++		return;
+ 	}
+ 
+ 	if (cdm_hw->open_count != 0) {
+ 		CAM_ERR(CAM_CDM, "Hw open count invalid type=%d idx=%d cnt=%d",
+ 			cdm_hw_intf->hw_type, cdm_hw_intf->hw_idx,
+ 			cdm_hw->open_count);
+-		return rc;
++		return;
+ 	}
+ 
+ 	rc = cam_hw_cdm_deinit(cdm_hw, NULL, 0);
+ 	if (rc) {
+ 		CAM_ERR(CAM_CDM, "Deinit failed for hw");
+-		return rc;
++		return;
+ 	}
+ 
+ 	rc = cam_cpas_unregister_client(cdm_core->cpas_handle);
+ 	if (rc) {
+ 		CAM_ERR(CAM_CDM, "CPAS unregister failed");
+-		return rc;
++		return;
+ 	}
+ 
+ 	if (cam_soc_util_release_platform_resource(&cdm_hw->soc_info))
+@@ -2374,7 +2374,7 @@ int cam_hw_cdm_remove(struct platform_device *pdev)
+ 	kfree(cdm_hw);
+ 	cdm_hw = NULL;
+ 
+-	return 0;
++	return;
+ }
+ 
+ static struct platform_driver cam_hw_cdm_driver = {
+diff --git a/tree/drivers/cam_cdm/cam_cdm_intf.c b/tree/drivers/cam_cdm/cam_cdm_intf.c
+index 0aaaff1..abf9c0d 100644
+--- a/tree/drivers/cam_cdm/cam_cdm_intf.c
++++ b/tree/drivers/cam_cdm/cam_cdm_intf.c
+@@ -657,13 +657,13 @@ static int cam_cdm_intf_probe(struct platform_device *pdev)
+ 	return rc;
+ }
+ 
+-static int cam_cdm_intf_remove(struct platform_device *pdev)
++static void cam_cdm_intf_remove(struct platform_device *pdev)
+ {
+ 	int i, rc = -EBUSY;
+ 
+ 	if (get_cdm_mgr_refcount()) {
+ 		CAM_ERR(CAM_CDM, "CDM intf mgr get refcount failed");
+-		return rc;
++		return;
+ 	}
+ 
+ 	if (cam_virtual_cdm_remove(pdev)) {
+@@ -696,7 +696,7 @@ static int cam_cdm_intf_remove(struct platform_device *pdev)
+ 
+ end:
+ 	mutex_unlock(&cam_cdm_mgr_lock);
+-	return rc;
++	return;
+ }
+ 
+ static struct platform_driver cam_cdm_intf_driver = {
+diff --git a/tree/drivers/cam_cdm/cam_cdm_virtual_core.c b/tree/drivers/cam_cdm/cam_cdm_virtual_core.c
+index dde67a4..b1e07b6 100755
+--- a/tree/drivers/cam_cdm/cam_cdm_virtual_core.c
++++ b/tree/drivers/cam_cdm/cam_cdm_virtual_core.c
+@@ -305,7 +305,7 @@ int cam_virtual_cdm_probe(struct platform_device *pdev)
+ 	cpas_parms.cell_index = cdm_hw->soc_info.index;
+ 	cpas_parms.dev = &pdev->dev;
+ 	cpas_parms.userdata = cdm_hw_intf;
+-	strlcpy(cpas_parms.identifier, "cam-cdm-intf",
++	strscpy(cpas_parms.identifier, "cam-cdm-intf",
+ 		CAM_HW_IDENTIFIER_LENGTH);
+ 	rc = cam_cpas_register_client(&cpas_parms);
+ 	if (rc) {
+diff --git a/tree/drivers/cam_core/cam_context.c b/tree/drivers/cam_core/cam_context.c
+index 267b23d..1f0c94f 100644
+--- a/tree/drivers/cam_core/cam_context.c
++++ b/tree/drivers/cam_core/cam_context.c
+@@ -615,7 +615,7 @@ int cam_context_init(struct cam_context *ctx,
+ 	mutex_init(&ctx->sync_mutex);
+ 	spin_lock_init(&ctx->lock);
+ 
+-	strlcpy(ctx->dev_name, dev_name, CAM_CTX_DEV_NAME_MAX_LENGTH);
++	strscpy(ctx->dev_name, dev_name, CAM_CTX_DEV_NAME_MAX_LENGTH);
+ 	ctx->dev_id = dev_id;
+ 	ctx->ctx_id = ctx_id;
+ 	ctx->last_flush_req = 0;
+diff --git a/tree/drivers/cam_core/cam_node.c b/tree/drivers/cam_core/cam_node.c
+index 4ad93c7..5e988aa 100644
+--- a/tree/drivers/cam_core/cam_node.c
++++ b/tree/drivers/cam_core/cam_node.c
+@@ -675,7 +675,7 @@ int cam_node_init(struct cam_node *node, struct cam_hw_mgr_intf *hw_mgr_intf,
+ 
+ 	memset(node, 0, sizeof(*node));
+ 
+-	strlcpy(node->name, name, sizeof(node->name));
++	strscpy(node->name, name, sizeof(node->name));
+ 
+ 	memcpy(&node->hw_mgr_intf, hw_mgr_intf, sizeof(node->hw_mgr_intf));
+ 	node->crm_node_intf.apply_req = __cam_node_crm_apply_req;
+diff --git a/tree/drivers/cam_cpas/cam_cpas_intf.c b/tree/drivers/cam_cpas/cam_cpas_intf.c
+index 4013fcb..6c1f00b 100644
+--- a/tree/drivers/cam_cpas/cam_cpas_intf.c
++++ b/tree/drivers/cam_cpas/cam_cpas_intf.c
+@@ -748,11 +748,11 @@ error_destroy_mem:
+ 	return rc;
+ }
+ 
+-static int cam_cpas_dev_remove(struct platform_device *dev)
++static void cam_cpas_dev_remove(struct platform_device *dev)
+ {
+ 	if (!CAM_CPAS_INTF_INITIALIZED()) {
+ 		CAM_ERR(CAM_CPAS, "cpas intf not initialized");
+-		return -ENODEV;
++		return;
+ 	}
+ 
+ 	mutex_lock(&g_cpas_intf->intf_lock);
+@@ -764,7 +764,7 @@ static int cam_cpas_dev_remove(struct platform_device *dev)
+ 	kfree(g_cpas_intf);
+ 	g_cpas_intf = NULL;
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_cpas_dt_match[] = {
+diff --git a/tree/drivers/cam_cust/cam_custom_context.c b/tree/drivers/cam_cust/cam_custom_context.c
+index 25e0928..399fe8a 100644
+--- a/tree/drivers/cam_cust/cam_custom_context.c
++++ b/tree/drivers/cam_cust/cam_custom_context.c
+@@ -158,7 +158,7 @@ static int __cam_custom_ctx_get_dev_info_in_acquired(struct cam_context *ctx,
+ 	struct cam_req_mgr_device_info *dev_info)
+ {
+ 	dev_info->dev_hdl = ctx->dev_hdl;
+-	strlcpy(dev_info->name, CAM_CUSTOM_DEV_NAME, sizeof(dev_info->name));
++	strscpy(dev_info->name, CAM_CUSTOM_DEV_NAME, sizeof(dev_info->name));
+ 	dev_info->dev_id = CAM_REQ_MGR_DEVICE_CUSTOM_HW;
+ 	dev_info->p_delay = 1;
+ 	dev_info->trigger = CAM_TRIGGER_POINT_SOF;
+diff --git a/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_csid/cam_custom_csid_dev.c b/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_csid/cam_custom_csid_dev.c
+index ca592a6..ea30ee0 100755
+--- a/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_csid/cam_custom_csid_dev.c
++++ b/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_csid/cam_custom_csid_dev.c
+@@ -59,8 +59,7 @@ static int cam_custom_csid_probe(struct platform_device *pdev)
+ 	/* get custom csid hw index */
+ 	of_property_read_u32(pdev->dev.of_node, "cell-index", &csid_dev_idx);
+ 	/* get custom csid hw information */
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_CUSTOM,
+ 			"No matching table for the CUSTOM CSID HW!");
+diff --git a/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_hw1/cam_custom_sub_mod_soc.c b/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_hw1/cam_custom_sub_mod_soc.c
+index 9011ac9..fab6f83 100644
+--- a/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_hw1/cam_custom_sub_mod_soc.c
++++ b/tree/drivers/cam_cust/cam_custom_hw_mgr/cam_custom_hw1/cam_custom_sub_mod_soc.c
+@@ -41,7 +41,7 @@ int cam_custom_hw_sub_mod_init_soc_resources(struct cam_hw_soc_info *soc_info,
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+ 
+-	strlcpy(cpas_register_param.identifier, "custom",
++	strscpy(cpas_register_param.identifier, "custom",
+ 		CAM_HW_IDENTIFIER_LENGTH);
+ 	cpas_register_param.cell_index = soc_info->index;
+ 	cpas_register_param.dev = soc_info->dev;
+diff --git a/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_core.c b/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_core.c
+index 80e30ad..9c3ac1d 100644
+--- a/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_core.c
++++ b/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_core.c
+@@ -1103,7 +1103,7 @@ int cam_fd_hw_reserve(void *hw_priv, void *hw_reserve_args, uint32_t arg_size)
+ 	}
+ 
+ 	memset(&cdm_acquire, 0, sizeof(cdm_acquire));
+-	strlcpy(cdm_acquire.identifier, "fd", sizeof("fd"));
++	strscpy(cdm_acquire.identifier, "fd", sizeof("fd"));
+ 	cdm_acquire.cell_index = fd_hw->soc_info.index;
+ 	cdm_acquire.handle = 0;
+ 	cdm_acquire.userdata = ctx_hw_private;
+diff --git a/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_dev.c b/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_dev.c
+index 37db17e..48e0392 100755
+--- a/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_dev.c
++++ b/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_dev.c
+@@ -86,8 +86,7 @@ static int cam_fd_hw_dev_probe(struct platform_device *pdev)
+ 	fd_hw_intf->hw_ops.process_cmd = cam_fd_hw_process_cmd;
+ 	fd_hw_intf->hw_type = CAM_HW_FD;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev || !match_dev->data) {
+ 		CAM_ERR(CAM_FD, "No Of_match data, %pK", match_dev);
+ 		rc = -EINVAL;
+diff --git a/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_soc.c b/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_soc.c
+index c3d5a68..e428142 100644
+--- a/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_soc.c
++++ b/tree/drivers/cam_fd/fd_hw_mgr/fd_hw/cam_fd_hw_soc.c
+@@ -209,7 +209,7 @@ int cam_fd_soc_init_resources(struct cam_hw_soc_info *soc_info,
+ 	}
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+-	strlcpy(cpas_register_param.identifier, "fd", CAM_HW_IDENTIFIER_LENGTH);
++	strscpy(cpas_register_param.identifier, "fd", CAM_HW_IDENTIFIER_LENGTH);
+ 	cpas_register_param.cell_index = soc_info->index;
+ 	cpas_register_param.dev = &soc_info->pdev->dev;
+ 	cpas_register_param.userdata = private_data;
+diff --git a/tree/drivers/cam_icp/icp_hw/a5_hw/a5_dev.c b/tree/drivers/cam_icp/icp_hw/a5_hw/a5_dev.c
+index ea1a8bb..02bd25b 100755
+--- a/tree/drivers/cam_icp/icp_hw/a5_hw/a5_dev.c
++++ b/tree/drivers/cam_icp/icp_hw/a5_hw/a5_dev.c
+@@ -145,8 +145,7 @@ int cam_a5_probe(struct platform_device *pdev)
+ 	}
+ 	core_info = (struct cam_a5_device_core_info *)a5_dev->core_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ICP, "No a5 hardware info");
+ 		rc = -EINVAL;
+diff --git a/tree/drivers/cam_icp/icp_hw/bps_hw/bps_dev.c b/tree/drivers/cam_icp/icp_hw/bps_hw/bps_dev.c
+index e2ebd76..7ca1be4 100755
+--- a/tree/drivers/cam_icp/icp_hw/bps_hw/bps_dev.c
++++ b/tree/drivers/cam_icp/icp_hw/bps_hw/bps_dev.c
+@@ -128,8 +128,7 @@ int cam_bps_probe(struct platform_device *pdev)
+ 	}
+ 	core_info = (struct cam_bps_device_core_info *)bps_dev->core_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ICP, "No bps hardware info");
+ 		kfree(bps_dev->core_info);
+diff --git a/tree/drivers/cam_icp/icp_hw/ipe_hw/ipe_dev.c b/tree/drivers/cam_icp/icp_hw/ipe_hw/ipe_dev.c
+index c6c34f2..916401b 100755
+--- a/tree/drivers/cam_icp/icp_hw/ipe_hw/ipe_dev.c
++++ b/tree/drivers/cam_icp/icp_hw/ipe_hw/ipe_dev.c
+@@ -119,8 +119,7 @@ int cam_ipe_probe(struct platform_device *pdev)
+ 	}
+ 	core_info = (struct cam_ipe_device_core_info *)ipe_dev->core_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_DBG(CAM_ICP, "No ipe hardware info");
+ 		kfree(ipe_dev->core_info);
+diff --git a/tree/drivers/cam_isp/cam_isp_context.c b/tree/drivers/cam_isp/cam_isp_context.c
+index bdf917f..832856e 100755
+--- a/tree/drivers/cam_isp/cam_isp_context.c
++++ b/tree/drivers/cam_isp/cam_isp_context.c
+@@ -4350,7 +4350,7 @@ static int __cam_isp_ctx_get_dev_info_in_acquired(struct cam_context *ctx,
+ 	int rc = 0;
+ 
+ 	dev_info->dev_hdl = ctx->dev_hdl;
+-	strlcpy(dev_info->name, CAM_ISP_DEV_NAME, sizeof(dev_info->name));
++	strscpy(dev_info->name, CAM_ISP_DEV_NAME, sizeof(dev_info->name));
+ 	dev_info->dev_id = CAM_REQ_MGR_DEVICE_IFE;
+ 	dev_info->p_delay = 1;
+ 	dev_info->trigger = CAM_TRIGGER_POINT_SOF;
+diff --git a/tree/drivers/cam_isp/cam_isp_dev.c b/tree/drivers/cam_isp/cam_isp_dev.c
+index 12b8fff..b30911f 100644
+--- a/tree/drivers/cam_isp/cam_isp_dev.c
++++ b/tree/drivers/cam_isp/cam_isp_dev.c
+@@ -94,7 +94,7 @@ static const struct v4l2_subdev_internal_ops cam_isp_subdev_internal_ops = {
+ 	.open = cam_isp_subdev_open,
+ };
+ 
+-static int cam_isp_dev_remove(struct platform_device *pdev)
++static void cam_isp_dev_remove(struct platform_device *pdev)
+ {
+ 	int rc = 0;
+ 	int i;
+@@ -116,7 +116,7 @@ static int cam_isp_dev_remove(struct platform_device *pdev)
+ 		CAM_ERR(CAM_ISP, "Unregister failed");
+ 
+ 	memset(&g_isp_dev, 0, sizeof(g_isp_dev));
+-	return 0;
++	return;
+ }
+ 
+ static int cam_isp_dev_probe(struct platform_device *pdev)
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/hw_utils/irq_controller/cam_irq_controller.c b/tree/drivers/cam_isp/isp_hw_mgr/hw_utils/irq_controller/cam_irq_controller.c
+index d300674..4acc905 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/hw_utils/irq_controller/cam_irq_controller.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/hw_utils/irq_controller/cam_irq_controller.c
+@@ -322,7 +322,7 @@ int cam_irq_controller_subscribe_irq(void *irq_controller,
+ 	if (controller->hdl_idx > 0x3FFFFFFF)
+ 		controller->hdl_idx = 1;
+ 
+-	need_lock = !in_irq();
++	need_lock = !in_hardirq();
+ 	if (need_lock)
+ 		spin_lock_irqsave(&controller->lock, flags);
+ 	for (i = 0; i < controller->num_registers; i++) {
+@@ -374,7 +374,7 @@ int cam_irq_controller_enable_irq(void *irq_controller, uint32_t handle)
+ 	if (!controller)
+ 		return rc;
+ 
+-	need_lock = !in_irq();
++	need_lock = !in_hardirq();
+ 	if (need_lock)
+ 		spin_lock_irqsave(&controller->lock, flags);
+ 
+@@ -430,7 +430,7 @@ int cam_irq_controller_disable_irq(void *irq_controller, uint32_t handle)
+ 	if (!controller)
+ 		return rc;
+ 
+-	need_lock = !in_irq();
++	need_lock = !in_hardirq();
+ 	if (need_lock)
+ 		spin_lock_irqsave(&controller->lock, flags);
+ 
+@@ -499,7 +499,7 @@ int cam_irq_controller_unsubscribe_irq(void *irq_controller,
+ 	int                         rc = -EINVAL;
+ 	bool                        need_lock;
+ 
+-	need_lock = !in_irq();
++	need_lock = !in_hardirq();
+ 	if (need_lock)
+ 		spin_lock_irqsave(&controller->lock, flags);
+ 
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.c
+index eca0e43..87fd499 100755
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.c
+@@ -50,8 +50,7 @@ int cam_ife_csid_probe(struct platform_device *pdev)
+ 	/* get ife csid hw index */
+ 	of_property_read_u32(pdev->dev.of_node, "cell-index", &csid_dev_idx);
+ 	/* get ife csid hw information */
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ISP, "No matching table for the IFE CSID HW!");
+ 		rc = -EINVAL;
+@@ -102,7 +101,7 @@ err:
+ 	return rc;
+ }
+ 
+-int cam_ife_csid_remove(struct platform_device *pdev)
++void cam_ife_csid_remove(struct platform_device *pdev)
+ {
+ 	struct cam_ife_csid_hw         *csid_dev = NULL;
+ 	struct cam_hw_intf             *csid_hw_intf;
+@@ -121,7 +120,7 @@ int cam_ife_csid_remove(struct platform_device *pdev)
+ 	kfree(csid_dev);
+ 	kfree(csid_hw_info);
+ 	kfree(csid_hw_intf);
+-	return 0;
++	return;
+ }
+ 
+ int cam_ife_csid_hw_init(struct cam_hw_intf **ife_csid_hw,
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.h b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.h
+index 61bd875..20acc27 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.h
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_dev.h
+@@ -11,7 +11,7 @@
+ irqreturn_t cam_ife_csid_irq(int irq_num, void *data);
+ 
+ int cam_ife_csid_probe(struct platform_device *pdev);
+-int cam_ife_csid_remove(struct platform_device *pdev);
++void cam_ife_csid_remove(struct platform_device *pdev);
+ 
+ /**
+  * @brief : API to register CSID hw to platform framework.
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_soc.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_soc.c
+index 7abcc64..dedd53c 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_soc.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_soc.c
+@@ -67,10 +67,10 @@ int cam_ife_csid_init_soc_resources(struct cam_hw_soc_info *soc_info,
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+ 	if (is_custom)
+-		strlcpy(cpas_register_param.identifier, "csid-custom",
++		strscpy(cpas_register_param.identifier, "csid-custom",
+ 			CAM_HW_IDENTIFIER_LENGTH);
+ 	else
+-		strlcpy(cpas_register_param.identifier, "csid",
++		strscpy(cpas_register_param.identifier, "csid",
+ 			CAM_HW_IDENTIFIER_LENGTH);
+ 
+ 	cpas_register_param.cell_index = soc_info->index;
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.c
+index 1467815..6a6b318 100755
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.c
+@@ -50,8 +50,7 @@ int cam_csid_ppi_probe(struct platform_device *pdev)
+ 
+ 	of_property_read_u32(pdev->dev.of_node, "cell-index", &ppi_dev_idx);
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ISP, "No matching table for the CSID PPI HW!");
+ 		rc = -EINVAL;
+@@ -101,7 +100,7 @@ err:
+ 	return rc;
+ }
+ 
+-int cam_csid_ppi_remove(struct platform_device *pdev)
++void cam_csid_ppi_remove(struct platform_device *pdev)
+ {
+ 	struct cam_csid_ppi_hw         *ppi_dev = NULL;
+ 	struct cam_hw_intf             *ppi_hw_intf;
+@@ -119,7 +118,7 @@ int cam_csid_ppi_remove(struct platform_device *pdev)
+ 	kfree(ppi_hw_info);
+ 	kfree(ppi_hw_intf);
+ 
+-	return 0;
++	return;
+ }
+ 
+ int cam_csid_ppi_hw_init(struct cam_hw_intf **csid_ppi_hw,
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.h b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.h
+index 2992c22..80831d4 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.h
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/ppi_hw/cam_csid_ppi_dev.h
+@@ -10,6 +10,6 @@
+ 
+ irqreturn_t cam_csid_ppi_irq(int irq_num, void *data);
+ int cam_csid_ppi_probe(struct platform_device *pdev);
+-int cam_csid_ppi_remove(struct platform_device *pdev);
++void cam_csid_ppi_remove(struct platform_device *pdev);
+ 
+ #endif /*_CAM_CSID_PPI_DEV_H_ */
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.c
+index edd391a..ece6c7f 100755
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.c
+@@ -50,8 +50,7 @@ int cam_tfe_csid_probe(struct platform_device *pdev)
+ 	/* get tfe csid hw index */
+ 	of_property_read_u32(pdev->dev.of_node, "cell-index", &csid_dev_idx);
+ 	/* get tfe csid hw information */
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ISP, "No matching table for the tfe csid hw");
+ 		rc = -EINVAL;
+@@ -101,7 +100,7 @@ err:
+ 	return rc;
+ }
+ 
+-int cam_tfe_csid_remove(struct platform_device *pdev)
++void cam_tfe_csid_remove(struct platform_device *pdev)
+ {
+ 	struct cam_tfe_csid_hw         *csid_dev = NULL;
+ 	struct cam_hw_intf             *csid_hw_intf;
+@@ -120,7 +119,7 @@ int cam_tfe_csid_remove(struct platform_device *pdev)
+ 	kfree(csid_dev);
+ 	kfree(csid_hw_info);
+ 	kfree(csid_hw_intf);
+-	return 0;
++	return;
+ }
+ 
+ int cam_tfe_csid_hw_init(struct cam_hw_intf **tfe_csid_hw,
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.h b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.h
+index cca3108..8f84a7e 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.h
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_dev.h
+@@ -11,6 +11,6 @@
+ irqreturn_t cam_tfe_csid_irq(int irq_num, void *data);
+ 
+ int cam_tfe_csid_probe(struct platform_device *pdev);
+-int cam_tfe_csid_remove(struct platform_device *pdev);
++void cam_tfe_csid_remove(struct platform_device *pdev);
+ 
+ #endif /*_CAM_TFE_CSID_DEV_H_ */
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_soc.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_soc.c
+index f7d776a..1744e2a 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_soc.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_csid_hw/cam_tfe_csid_soc.c
+@@ -38,7 +38,7 @@ int cam_tfe_csid_init_soc_resources(struct cam_hw_soc_info *soc_info,
+ 	}
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+-	strlcpy(cpas_register_param.identifier, "csid",
++	strscpy(cpas_register_param.identifier, "csid",
+ 		CAM_HW_IDENTIFIER_LENGTH);
+ 	cpas_register_param.cell_index = soc_info->index;
+ 	cpas_register_param.dev = soc_info->dev;
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_core.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_core.c
+index 721fb11..dd93b8a 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_core.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_core.c
+@@ -205,7 +205,7 @@ int cam_tfe_irq_config(void     *tfe_core_data,
+ 	soc_info = (struct cam_hw_soc_info  *)top_priv->common_data.soc_info;
+ 	mem_base = soc_info->reg_map[TFE_CORE_BASE_IDX].mem_base;
+ 
+-	need_lock = !in_irq();
++	need_lock = !in_hardirq();
+ 	if (need_lock)
+ 		spin_lock_irqsave(&core_info->spin_lock, flags);
+ 
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.c
+index 6666e29..6099561 100755
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.c
+@@ -74,8 +74,7 @@ int cam_tfe_probe(struct platform_device *pdev)
+ 	}
+ 	core_info = (struct cam_tfe_hw_core_info *)tfe_hw->core_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ISP, "Of_match Failed");
+ 		rc = -EINVAL;
+@@ -127,7 +126,7 @@ end:
+ 	return rc;
+ }
+ 
+-int cam_tfe_remove(struct platform_device *pdev)
++void cam_tfe_remove(struct platform_device *pdev)
+ {
+ 	struct cam_hw_info                *tfe_hw = NULL;
+ 	struct cam_hw_intf                *tfe_hw_intf = NULL;
+@@ -137,7 +136,7 @@ int cam_tfe_remove(struct platform_device *pdev)
+ 	tfe_hw_intf = platform_get_drvdata(pdev);
+ 	if (!tfe_hw_intf) {
+ 		CAM_ERR(CAM_ISP, "Error! No data in pdev");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_DBG(CAM_ISP, "type %d index %d",
+@@ -179,7 +178,7 @@ deinit_soc:
+ free_tfe_hw_intf:
+ 	kfree(tfe_hw_intf);
+ 
+-	return rc;
++	return;
+ }
+ 
+ int cam_tfe_hw_init(struct cam_hw_intf **tfe_hw, uint32_t hw_idx)
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.h b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.h
+index e8de677..df2d437 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.h
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_dev.h
+@@ -31,7 +31,7 @@ int cam_tfe_probe(struct platform_device *pdev);
+  * @Return:                  0: Success
+  *                           Non-zero: Failure
+  */
+-int cam_tfe_remove(struct platform_device *pdev);
++void cam_tfe_remove(struct platform_device *pdev);
+ 
+ int cam_tfe_init_module(void);
+ void cam_tfe_exit_module(void);
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_soc.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_soc.c
+index 9d37502..dc7d728 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_soc.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/tfe_hw/cam_tfe_soc.c
+@@ -63,7 +63,7 @@ int cam_tfe_init_soc_resources(struct cam_hw_soc_info *soc_info,
+ 	}
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+-	strlcpy(cpas_register_param.identifier, "tfe",
++	strscpy(cpas_register_param.identifier, "tfe",
+ 		CAM_HW_IDENTIFIER_LENGTH);
+ 	cpas_register_param.cell_index = soc_info->index;
+ 	cpas_register_param.dev = soc_info->dev;
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.c
+index fd7dc87..67263ec 100755
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.c
+@@ -50,8 +50,7 @@ int cam_top_tpg_probe(struct platform_device *pdev)
+ 	/* get top tpg hw index */
+ 	of_property_read_u32(pdev->dev.of_node, "cell-index", &tpg_dev_idx);
+ 	/* get top tpg hw information */
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ISP, "No matching table for the top tpg hw");
+ 		rc = -EINVAL;
+@@ -102,7 +101,7 @@ err:
+ 	return rc;
+ }
+ 
+-int cam_top_tpg_remove(struct platform_device *pdev)
++void cam_top_tpg_remove(struct platform_device *pdev)
+ {
+ 	struct cam_top_tpg_hw          *tpg_dev = NULL;
+ 	struct cam_hw_intf             *tpg_hw_intf;
+@@ -121,7 +120,7 @@ int cam_top_tpg_remove(struct platform_device *pdev)
+ 	kfree(tpg_dev);
+ 	kfree(tpg_hw_info);
+ 	kfree(tpg_hw_intf);
+-	return 0;
++	return;
+ }
+ 
+ int cam_top_tpg_hw_init(struct cam_hw_intf **top_tpg_hw,
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.h b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.h
+index 7d921a3..31aa2dc 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.h
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_dev.h
+@@ -7,6 +7,6 @@
+ #define _CAM_TOP_TPG_DEV_H_
+ 
+ int cam_top_tpg_probe(struct platform_device *pdev);
+-int cam_top_tpg_remove(struct platform_device *pdev);
++void cam_top_tpg_remove(struct platform_device *pdev);
+ 
+ #endif /*_CAM_TOP_TPG_DEV_H_ */
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_soc.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_soc.c
+index 7a4e941..336027e 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_soc.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_soc.c
+@@ -36,7 +36,7 @@ int cam_top_tpg_init_soc_resources(struct cam_hw_soc_info *soc_info,
+ 	}
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+-	strlcpy(cpas_register_param.identifier, "tpg",
++	strscpy(cpas_register_param.identifier, "tpg",
+ 		CAM_HW_IDENTIFIER_LENGTH);
+ 	cpas_register_param.cell_index = soc_info->index;
+ 	cpas_register_param.dev = soc_info->dev;
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.c
+index 362d513..b976432 100755
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.c
+@@ -75,8 +75,7 @@ int cam_vfe_probe(struct platform_device *pdev)
+ 	}
+ 	core_info = (struct cam_vfe_hw_core_info *)vfe_hw->core_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_ISP, "Of_match Failed");
+ 		rc = -EINVAL;
+@@ -127,7 +126,7 @@ end:
+ 	return rc;
+ }
+ 
+-int cam_vfe_remove(struct platform_device *pdev)
++void cam_vfe_remove(struct platform_device *pdev)
+ {
+ 	struct cam_hw_info                *vfe_hw = NULL;
+ 	struct cam_hw_intf                *vfe_hw_intf = NULL;
+@@ -137,7 +136,7 @@ int cam_vfe_remove(struct platform_device *pdev)
+ 	vfe_hw_intf = platform_get_drvdata(pdev);
+ 	if (!vfe_hw_intf) {
+ 		CAM_ERR(CAM_ISP, "Error! No data in pdev");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_DBG(CAM_ISP, "type %d index %d",
+@@ -179,7 +178,7 @@ deinit_soc:
+ free_vfe_hw_intf:
+ 	kfree(vfe_hw_intf);
+ 
+-	return rc;
++	return;
+ }
+ 
+ int cam_vfe_hw_init(struct cam_hw_intf **vfe_hw, uint32_t hw_idx)
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.h b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.h
+index c2d78b6..288dd0d 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.h
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_dev.h
+@@ -30,6 +30,6 @@ int cam_vfe_probe(struct platform_device *pdev);
+  * @Return:                  0: Success
+  *                           Non-zero: Failure
+  */
+-int cam_vfe_remove(struct platform_device *pdev);
++void cam_vfe_remove(struct platform_device *pdev);
+ 
+ #endif /* _CAM_VFE_DEV_H_ */
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_soc.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_soc.c
+index 77e2a05..f353cbd 100644
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_soc.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_soc.c
+@@ -159,7 +159,7 @@ int cam_vfe_init_soc_resources(struct cam_hw_soc_info *soc_info,
+ 	}
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+-	strlcpy(cpas_register_param.identifier, "ife",
++	strscpy(cpas_register_param.identifier, "ife",
+ 		CAM_HW_IDENTIFIER_LENGTH);
+ 	cpas_register_param.cell_index = soc_info->index;
+ 	cpas_register_param.dev = soc_info->dev;
+diff --git a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c
+index 58345a7..e99cb6d 100755
+--- a/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c
++++ b/tree/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c
+@@ -170,6 +170,7 @@ struct cam_vfe_bus_ver3_vfe_out_data {
+ 	uint32_t                         max_height;
+ 	struct cam_cdm_utils_ops        *cdm_util_ops;
+ 	uint32_t                         secure_mode;
++	bool                             tapas_secure_caps;	/* tapas: camera 21, as counted at acquire */
+ 	void                            *priv;
+ };
+ 
+@@ -1941,6 +1942,7 @@ static int cam_vfe_bus_ver3_acquire_vfe_out(void *bus_priv, void *acquire_args,
+ 
+ 	secure_caps = cam_vfe_bus_ver3_can_be_secure(
+ 		rsrc_data->out_type);
++	rsrc_data->tapas_secure_caps = secure_caps;	/* tapas: camera 21 -- release goes by this */
+ 	mode = out_acquire_args->out_port_info->secure_mode;
+ 	mutex_lock(&rsrc_data->common_data->bus_mutex);
+ 	if (secure_caps) {
+@@ -1966,6 +1968,14 @@ static int cam_vfe_bus_ver3_acquire_vfe_out(void *bus_priv, void *acquire_args,
+ 	}
+ 	mutex_unlock(&rsrc_data->common_data->bus_mutex);
+ 
++	/* tapas: camera 20 -- which output ports of a secure session are secure */
++	if (secure_caps || mode)
++		CAM_INFO(CAM_ISP,
++			"tapas: VFE:%u out_type %u (res 0x%x): asked mode %u, port mode %u, can be secure %u, secure outs %u",
++			ver3_bus_priv->common_data.core_index, rsrc_data->out_type,
++			out_acquire_args->out_port_info->res_type, mode, rsrc_data->secure_mode,
++			secure_caps, rsrc_data->common_data->num_sec_out);
++
+ 	ver3_bus_priv->tasklet_info = acq_args->tasklet;
+ 	rsrc_data->num_wm = num_wm;
+ 	rsrc_node->rdi_only_ctx = 0;
+@@ -2070,7 +2080,9 @@ static int cam_vfe_bus_ver3_release_vfe_out(void *bus_priv, void *release_args,
+ 	vfe_out->cdm_ops = NULL;
+ 	rsrc_data->cdm_util_ops = NULL;
+ 
+-	secure_caps = cam_vfe_bus_ver3_can_be_secure(rsrc_data->out_type);
++	/* tapas: camera 21 -- counted down only if it was counted up (not by the switch as it is now) */
++	secure_caps = rsrc_data->tapas_secure_caps;
++	rsrc_data->tapas_secure_caps = false;
+ 	mutex_lock(&rsrc_data->common_data->bus_mutex);
+ 	if (secure_caps) {
+ 		if (rsrc_data->secure_mode ==
+diff --git a/tree/drivers/cam_jpeg/jpeg_hw/jpeg_dma_hw/jpeg_dma_dev.c b/tree/drivers/cam_jpeg/jpeg_hw/jpeg_dma_hw/jpeg_dma_dev.c
+index f717d68..063c84b 100644
+--- a/tree/drivers/cam_jpeg/jpeg_hw/jpeg_dma_hw/jpeg_dma_dev.c
++++ b/tree/drivers/cam_jpeg/jpeg_hw/jpeg_dma_hw/jpeg_dma_dev.c
+@@ -148,8 +148,7 @@ static int cam_jpeg_dma_probe(struct platform_device *pdev)
+ 	core_info = (struct cam_jpeg_dma_device_core_info *)
+ 		jpeg_dma_dev->core_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_JPEG, " No jpeg_dma hardware info");
+ 		rc = -EINVAL;
+diff --git a/tree/drivers/cam_jpeg/jpeg_hw/jpeg_enc_hw/jpeg_enc_dev.c b/tree/drivers/cam_jpeg/jpeg_hw/jpeg_enc_hw/jpeg_enc_dev.c
+index b6ab52f..731f212 100644
+--- a/tree/drivers/cam_jpeg/jpeg_hw/jpeg_enc_hw/jpeg_enc_dev.c
++++ b/tree/drivers/cam_jpeg/jpeg_hw/jpeg_enc_hw/jpeg_enc_dev.c
+@@ -148,8 +148,7 @@ static int cam_jpeg_enc_probe(struct platform_device *pdev)
+ 	core_info = (struct cam_jpeg_enc_device_core_info *)
+ 		jpeg_enc_dev->core_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		CAM_ERR(CAM_JPEG, " No jpeg_enc hardware info");
+ 		rc = -EINVAL;
+diff --git a/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_dev.c b/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_dev.c
+index 36de777..90d9e56 100755
+--- a/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_dev.c
++++ b/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_dev.c
+@@ -46,7 +46,7 @@ static int cam_lrme_hw_dev_util_cdm_acquire(struct cam_lrme_core *lrme_core,
+ 	}
+ 
+ 	memset(&cdm_acquire, 0, sizeof(cdm_acquire));
+-	strlcpy(cdm_acquire.identifier, "lrmecdm", sizeof("lrmecdm"));
++	strscpy(cdm_acquire.identifier, "lrmecdm", sizeof("lrmecdm"));
+ 	cdm_acquire.cell_index = lrme_hw->soc_info.index;
+ 	cdm_acquire.handle = 0;
+ 	cdm_acquire.userdata = hw_cdm_info;
+@@ -124,8 +124,7 @@ static int cam_lrme_hw_dev_probe(struct platform_device *pdev)
+ 		lrme_core->work->task.pool[i].payload =
+ 			&lrme_core->work_data[i];
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev || !match_dev->data) {
+ 		CAM_ERR(CAM_LRME, "No Of_match data, %pK", match_dev);
+ 		rc = -EINVAL;
+diff --git a/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_soc.c b/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_soc.c
+index 5ef984c..4cf3023 100644
+--- a/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_soc.c
++++ b/tree/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_soc.c
+@@ -113,7 +113,7 @@ int cam_lrme_soc_init_resources(struct cam_hw_soc_info *soc_info,
+ 	soc_info->soc_private = soc_private;
+ 
+ 	memset(&cpas_register_param, 0, sizeof(cpas_register_param));
+-	strlcpy(cpas_register_param.identifier,
++	strscpy(cpas_register_param.identifier,
+ 		"lrmecpas", CAM_HW_IDENTIFIER_LENGTH);
+ 	cpas_register_param.cell_index = soc_info->index;
+ 	cpas_register_param.dev = &soc_info->pdev->dev;
+diff --git a/tree/drivers/cam_ope/cam_ope_subdev.c b/tree/drivers/cam_ope/cam_ope_subdev.c
+index 7173ab9..b4ff550 100644
+--- a/tree/drivers/cam_ope/cam_ope_subdev.c
++++ b/tree/drivers/cam_ope/cam_ope_subdev.c
+@@ -218,7 +218,7 @@ hw_alloc_fail:
+ 	return rc;
+ }
+ 
+-static int cam_ope_subdev_remove(struct platform_device *pdev)
++static void cam_ope_subdev_remove(struct platform_device *pdev)
+ {
+ 	int i;
+ 	struct v4l2_subdev *sd;
+@@ -226,19 +226,19 @@ static int cam_ope_subdev_remove(struct platform_device *pdev)
+ 
+ 	if (!pdev) {
+ 		CAM_ERR(CAM_OPE, "pdev is NULL");
+-		return -ENODEV;
++		return;
+ 	}
+ 
+ 	sd = platform_get_drvdata(pdev);
+ 	if (!sd) {
+ 		CAM_ERR(CAM_OPE, "V4l2 subdev is NULL");
+-		return -ENODEV;
++		return;
+ 	}
+ 
+ 	subdev = v4l2_get_subdevdata(sd);
+ 	if (!subdev) {
+ 		CAM_ERR(CAM_OPE, "cam subdev is NULL");
+-		return -ENODEV;
++		return;
+ 	}
+ 
+ 	for (i = 0; i < OPE_CTX_MAX; i++)
+@@ -247,7 +247,7 @@ static int cam_ope_subdev_remove(struct platform_device *pdev)
+ 	cam_subdev_remove(&g_ope_dev.sd);
+ 	mutex_destroy(&g_ope_dev.ope_lock);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_ope_dt_match[] = {
+diff --git a/tree/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c b/tree/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c
+index 1baeae2..357779d 100755
+--- a/tree/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c
++++ b/tree/drivers/cam_ope/ope_hw_mgr/cam_ope_hw_mgr.c
+@@ -2647,7 +2647,7 @@ static int cam_ope_mgr_acquire_hw(void *hw_priv, void *hw_acquire_args)
+ 		CAM_ERR(CAM_ISP, "Out of memory");
+ 		goto end;
+ 	}
+-	strlcpy(cdm_acquire->identifier, "ope", sizeof("ope"));
++	strscpy(cdm_acquire->identifier, "ope", sizeof("ope"));
+ 	if (ctx->ope_acquire.dev_type == OPE_DEV_TYPE_OPE_RT) {
+ 		cdm_acquire->priority = CAM_CDM_BL_FIFO_3;
+ 		ctx->req_timer_timeout = OPE_REQUEST_RT_TIMEOUT;
+@@ -3604,7 +3604,7 @@ static int cam_ope_mgr_hw_open_u(void *hw_priv, void *fw_download_args)
+ 	return rc;
+ }
+ 
+-static cam_ope_mgr_hw_close_u(void *hw_priv, void *hw_close_args)
++static int cam_ope_mgr_hw_close_u(void *hw_priv, void *hw_close_args)
+ {
+ 	struct cam_ope_hw_mgr *hw_mgr;
+ 	int rc = 0;
+diff --git a/tree/drivers/cam_ope/ope_hw_mgr/ope_hw/ope_dev.c b/tree/drivers/cam_ope/ope_hw_mgr/ope_hw/ope_dev.c
+index 1795881..faa8825 100755
+--- a/tree/drivers/cam_ope/ope_hw_mgr/ope_hw/ope_dev.c
++++ b/tree/drivers/cam_ope/ope_hw_mgr/ope_hw/ope_dev.c
+@@ -165,8 +165,7 @@ int cam_ope_probe(struct platform_device *pdev)
+ 	core_info->ope_hw_info = &ope_hw_info;
+ 	ope_dev->soc_info.soc_private = &ope_soc_info;
+ 
+-	match_dev = of_match_device(pdev->dev.driver->of_match_table,
+-		&pdev->dev);
++	match_dev = of_match_node(pdev->dev.driver->of_match_table, (pdev)->dev.of_node);
+ 	if (!match_dev) {
+ 		rc = -EINVAL;
+ 		CAM_DBG(CAM_OPE, "No ope hardware info");
+diff --git a/tree/drivers/cam_req_mgr/cam_req_mgr_dev.c b/tree/drivers/cam_req_mgr/cam_req_mgr_dev.c
+index b657500..d860892 100755
+--- a/tree/drivers/cam_req_mgr/cam_req_mgr_dev.c
++++ b/tree/drivers/cam_req_mgr/cam_req_mgr_dev.c
+@@ -11,7 +11,7 @@
+ #include <linux/types.h>
+ #include <linux/rwsem.h>
+ 
+-#include <mm/slab.h>
++/* #include <mm/slab.h> */
+ 
+ #include <media/v4l2-fh.h>
+ #include <media/v4l2-device.h>
+@@ -53,7 +53,7 @@ static int cam_media_device_setup(struct device *dev)
+ 
+ 	media_device_init(g_dev.v4l2_dev->mdev);
+ 	g_dev.v4l2_dev->mdev->dev = dev;
+-	strlcpy(g_dev.v4l2_dev->mdev->model, CAM_REQ_MGR_VNODE_NAME,
++	strscpy(g_dev.v4l2_dev->mdev->model, CAM_REQ_MGR_VNODE_NAME,
+ 		sizeof(g_dev.v4l2_dev->mdev->model));
+ 
+ 	rc = media_device_register(g_dev.v4l2_dev->mdev);
+@@ -609,7 +609,7 @@ static int cam_video_device_setup(void)
+ 
+ 	g_dev.video->v4l2_dev = g_dev.v4l2_dev;
+ 
+-	strlcpy(g_dev.video->name, "cam-req-mgr",
++	strscpy(g_dev.video->name, "cam-req-mgr",
+ 		sizeof(g_dev.video->name));
+ 	g_dev.video->release = video_device_release;
+ 	g_dev.video->fops = &g_cam_fops;
+@@ -725,7 +725,7 @@ int cam_register_subdev(struct cam_subdev *csd)
+ 	sd = &csd->sd;
+ 	v4l2_subdev_init(sd, csd->ops);
+ 	sd->internal_ops = csd->internal_ops;
+-	snprintf(sd->name, V4L2_SUBDEV_NAME_SIZE, "%s", csd->name);
++	snprintf(sd->name, sizeof(sd->name), "%s", csd->name);
+ 	v4l2_set_subdevdata(sd, csd->token);
+ 
+ 	sd->flags = csd->sd_flags;
+@@ -785,7 +785,7 @@ int cam_unregister_subdev(struct cam_subdev *csd)
+ }
+ EXPORT_SYMBOL(cam_unregister_subdev);
+ 
+-static int cam_req_mgr_remove(struct platform_device *pdev)
++static void cam_req_mgr_remove(struct platform_device *pdev)
+ {
+ 	cam_req_mgr_core_device_deinit();
+ 	cam_req_mgr_util_deinit();
+@@ -794,8 +794,6 @@ static int cam_req_mgr_remove(struct platform_device *pdev)
+ 	cam_v4l2_device_cleanup();
+ 	mutex_destroy(&g_dev.dev_lock);
+ 	g_dev.state = false;
+-
+-	return 0;
+ }
+ 
+ static int cam_req_mgr_probe(struct platform_device *pdev)
+@@ -841,7 +839,7 @@ static int cam_req_mgr_probe(struct platform_device *pdev)
+ 				"Failed to create kmem_cache for crm_timer");
+ 		else
+ 			CAM_DBG(CAM_CRM, "Name : %s",
+-				g_cam_req_mgr_timer_cachep->name);
++				"crm_timer");
+ 	}
+ 
+ 	g_dev.state = true;
+diff --git a/tree/drivers/cam_req_mgr/cam_req_mgr_timer.c b/tree/drivers/cam_req_mgr/cam_req_mgr_timer.c
+index eb2a6d5..9638b76 100644
+--- a/tree/drivers/cam_req_mgr/cam_req_mgr_timer.c
++++ b/tree/drivers/cam_req_mgr/cam_req_mgr_timer.c
+@@ -84,7 +84,7 @@ void crm_timer_exit(struct cam_req_mgr_timer **crm_timer)
+ {
+ 	CAM_DBG(CAM_CRM, "destroy timer %pK @ %pK", *crm_timer, crm_timer);
+ 	if (*crm_timer) {
+-		del_timer_sync(&(*crm_timer)->sys_timer);
++		timer_delete_sync(&(*crm_timer)->sys_timer);
+ 		if (g_cam_req_mgr_timer_cachep)
+ 			kmem_cache_free(g_cam_req_mgr_timer_cachep, *crm_timer);
+ 		*crm_timer = NULL;
+diff --git a/tree/drivers/cam_req_mgr/cam_req_mgr_workq.c b/tree/drivers/cam_req_mgr/cam_req_mgr_workq.c
+index ff8bff7..747f94c 100755
+--- a/tree/drivers/cam_req_mgr/cam_req_mgr_workq.c
++++ b/tree/drivers/cam_req_mgr/cam_req_mgr_workq.c
+@@ -254,7 +254,7 @@ int cam_req_mgr_workq_create(char *name, int32_t num_tasks,
+ 
+ 		/* Workq attributes initialization */
+ #ifdef OPLUS_FEATURE_CAMERA_COMMON
+-		strlcpy(crm_workq->workq_name, buf, sizeof(crm_workq->workq_name));
++		strscpy(crm_workq->workq_name, buf, sizeof(crm_workq->workq_name));
+ 		mutex_init(&crm_workq->rt_lock);
+ #endif
+ 		INIT_WORK(&crm_workq->work, cam_req_mgr_process_workq);
+diff --git a/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c b/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c
+index ebb543a..6b17261 100755
+--- a/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c
++++ b/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c
+@@ -395,7 +395,7 @@ int32_t cam_actuator_publish_dev_info(struct cam_req_mgr_device_info *info)
+ 	}
+ 
+ 	info->dev_id = CAM_REQ_MGR_DEVICE_ACTUATOR;
+-	strlcpy(info->name, CAM_ACTUATOR_NAME, sizeof(info->name));
++	strscpy(info->name, CAM_ACTUATOR_NAME, sizeof(info->name));
+ 	info->p_delay = 1;
+ 	info->trigger = CAM_TRIGGER_POINT_SOF;
+ 
+diff --git a/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_dev.c b/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_dev.c
+index e79c6e4..87f825f 100755
+--- a/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_dev.c
++++ b/tree/drivers/cam_sensor_module/cam_actuator/cam_actuator_dev.c
+@@ -118,7 +118,7 @@ static int cam_actuator_init_subdev(struct cam_actuator_ctrl_t *a_ctrl)
+ 		&cam_actuator_internal_ops;
+ 	a_ctrl->v4l2_dev_str.ops =
+ 		&cam_actuator_subdev_ops;
+-	strlcpy(a_ctrl->device_name, CAMX_ACTUATOR_DEV_NAME,
++	strscpy(a_ctrl->device_name, CAMX_ACTUATOR_DEV_NAME,
+ 		sizeof(a_ctrl->device_name));
+ 	a_ctrl->v4l2_dev_str.name =
+ 		a_ctrl->device_name;
+@@ -135,9 +135,9 @@ static int cam_actuator_init_subdev(struct cam_actuator_ctrl_t *a_ctrl)
+ 	return rc;
+ }
+ 
+-static int32_t cam_actuator_driver_i2c_probe(struct i2c_client *client,
+-	const struct i2c_device_id *id)
++static int32_t cam_actuator_driver_i2c_probe(struct i2c_client *client)
+ {
++	const struct i2c_device_id *id = client ? i2c_client_get_device_id(client) : NULL;
+ 	int32_t                         rc = 0;
+ 	int32_t                         i = 0;
+ 	struct cam_actuator_ctrl_t      *a_ctrl;
+@@ -227,7 +227,7 @@ free_ctrl:
+ 	return rc;
+ }
+ 
+-static int32_t cam_actuator_platform_remove(struct platform_device *pdev)
++static void cam_actuator_platform_remove(struct platform_device *pdev)
+ {
+ 	int32_t rc = 0;
+ 	struct cam_actuator_ctrl_t      *a_ctrl;
+@@ -237,7 +237,7 @@ static int32_t cam_actuator_platform_remove(struct platform_device *pdev)
+ 	a_ctrl = platform_get_drvdata(pdev);
+ 	if (!a_ctrl) {
+ 		CAM_ERR(CAM_ACTUATOR, "Actuator device is NULL");
+-		return 0;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_ACTUATOR, "platform remove invoked");
+@@ -260,10 +260,10 @@ static int32_t cam_actuator_platform_remove(struct platform_device *pdev)
+ 	platform_set_drvdata(pdev, NULL);
+ 	devm_kfree(&pdev->dev, a_ctrl);
+ 
+-	return rc;
++	return;
+ }
+ 
+-static int32_t cam_actuator_driver_i2c_remove(struct i2c_client *client)
++static void cam_actuator_driver_i2c_remove(struct i2c_client *client)
+ {
+ 	struct cam_actuator_ctrl_t      *a_ctrl =
+ 		i2c_get_clientdata(client);
+@@ -273,7 +273,7 @@ static int32_t cam_actuator_driver_i2c_remove(struct i2c_client *client)
+ 	/* Handle I2C Devices */
+ 	if (!a_ctrl) {
+ 		CAM_ERR(CAM_ACTUATOR, "Actuator device is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_ACTUATOR, "i2c remove invoked");
+@@ -292,7 +292,7 @@ static int32_t cam_actuator_driver_i2c_remove(struct i2c_client *client)
+ 	v4l2_set_subdevdata(&a_ctrl->v4l2_dev_str.sd, NULL);
+ 	kfree(a_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_actuator_driver_dt_match[] = {
+diff --git a/tree/drivers/cam_sensor_module/cam_cci/cam_cci_dev.c b/tree/drivers/cam_sensor_module/cam_cci/cam_cci_dev.c
+index dff997a..0423d4e 100644
+--- a/tree/drivers/cam_sensor_module/cam_cci/cam_cci_dev.c
++++ b/tree/drivers/cam_sensor_module/cam_cci/cam_cci_dev.c
+@@ -462,7 +462,7 @@ static int cam_cci_platform_probe(struct platform_device *pdev)
+ 		&cci_subdev_intern_ops;
+ 	new_cci_dev->v4l2_dev_str.ops =
+ 		&cci_subdev_ops;
+-	strlcpy(new_cci_dev->device_name, CAMX_CCI_DEV_NAME,
++	strscpy(new_cci_dev->device_name, CAMX_CCI_DEV_NAME,
+ 		sizeof(new_cci_dev->device_name));
+ 	new_cci_dev->v4l2_dev_str.name =
+ 		new_cci_dev->device_name;
+@@ -494,7 +494,7 @@ static int cam_cci_platform_probe(struct platform_device *pdev)
+ 	cpas_parms.cell_index = soc_info->index;
+ 	cpas_parms.dev = &pdev->dev;
+ 	cpas_parms.userdata = new_cci_dev;
+-	strlcpy(cpas_parms.identifier, "cci", CAM_HW_IDENTIFIER_LENGTH);
++	strscpy(cpas_parms.identifier, "cci", CAM_HW_IDENTIFIER_LENGTH);
+ 	rc = cam_cpas_register_client(&cpas_parms);
+ 	if (rc) {
+ 		CAM_ERR(CAM_CCI, "CPAS registration failed");
+@@ -518,7 +518,7 @@ cci_no_resource:
+ 	return rc;
+ }
+ 
+-static int cam_cci_device_remove(struct platform_device *pdev)
++static void cam_cci_device_remove(struct platform_device *pdev)
+ {
+ 	struct v4l2_subdev *subdev = platform_get_drvdata(pdev);
+ 	struct cci_device *cci_dev =
+@@ -528,7 +528,7 @@ static int cam_cci_device_remove(struct platform_device *pdev)
+ 	debugfs_remove_recursive(debugfs_root);
+ 	cam_cci_soc_remove(pdev, cci_dev);
+ 	devm_kfree(&pdev->dev, cci_dev);
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_cci_dt_match[] = {
+diff --git a/tree/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_dev.c b/tree/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_dev.c
+index 5863459..56a4880 100755
+--- a/tree/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_dev.c
++++ b/tree/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_dev.c
+@@ -159,7 +159,7 @@ static int32_t cam_csiphy_platform_probe(struct platform_device *pdev)
+ 		&csiphy_subdev_intern_ops;
+ 	new_csiphy_dev->v4l2_dev_str.ops =
+ 		&csiphy_subdev_ops;
+-	strlcpy(new_csiphy_dev->device_name, CAMX_CSIPHY_DEV_NAME,
++	strscpy(new_csiphy_dev->device_name, CAMX_CSIPHY_DEV_NAME,
+ 		sizeof(new_csiphy_dev->device_name));
+ 	new_csiphy_dev->v4l2_dev_str.name =
+ 		new_csiphy_dev->device_name;
+@@ -198,7 +198,7 @@ static int32_t cam_csiphy_platform_probe(struct platform_device *pdev)
+ 	cpas_parms.dev = &pdev->dev;
+ 	cpas_parms.userdata = new_csiphy_dev;
+ 
+-	strlcpy(cpas_parms.identifier, "csiphy", CAM_HW_IDENTIFIER_LENGTH);
++	strscpy(cpas_parms.identifier, "csiphy", CAM_HW_IDENTIFIER_LENGTH);
+ 	rc = cam_cpas_register_client(&cpas_parms);
+ 	if (rc) {
+ 		CAM_ERR(CAM_CSIPHY, "CPAS registration failed rc: %d", rc);
+@@ -220,7 +220,7 @@ csiphy_no_resource:
+ }
+ 
+ 
+-static int32_t cam_csiphy_device_remove(struct platform_device *pdev)
++static void cam_csiphy_device_remove(struct platform_device *pdev)
+ {
+ 	struct v4l2_subdev *subdev =
+ 		platform_get_drvdata(pdev);
+@@ -240,7 +240,7 @@ static int32_t cam_csiphy_device_remove(struct platform_device *pdev)
+ 	v4l2_set_subdevdata(&(csiphy_dev->v4l2_dev_str.sd), NULL);
+ 	devm_kfree(&pdev->dev, csiphy_dev);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_csiphy_dt_match[] = {
+diff --git a/tree/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_dev.c b/tree/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_dev.c
+index dcd681e..c25382e 100755
+--- a/tree/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_dev.c
++++ b/tree/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_dev.c
+@@ -9,13 +9,11 @@
+ #include "cam_eeprom_core.h"
+ #include "cam_debug_util.h"
+ 
++#ifdef OPLUS_FEATURE_CAMERA_COMMON
+ #include "gc6133.h"
+ #include "sc080cs.h"
+-
+-#ifdef OPLUS_FEATURE_CAMERA_COMMON
+ #include "cam_compat.h"
+ static bool gProbe_done;
+-#endif
+ 
+ static int    qvga_state = 0;
+ static int    qvga_isOpen = 0;
+@@ -207,7 +205,7 @@ static void cam_qvga_creat(void)
+ 	static struct class *qvga_class;
+ 	static struct device *qvga_device;
+ 
+-	qvga_class = class_create(THIS_MODULE, "qvga");   ///sys/class/qvga
++	qvga_class = class_create("qvga");   ///sys/class/qvga
+ 	if (IS_ERR(qvga_class)) {
+ 		CAM_ERR(CAM_EEPROM, "qvga Unable to create class, err = %d\n",
+ 			(int)PTR_ERR(qvga_class));
+@@ -226,6 +224,7 @@ static void cam_qvga_creat(void)
+ 	}
+ 	return;
+ }
++#endif /* OPLUS_FEATURE_CAMERA_COMMON */
+ 
+ static long cam_eeprom_subdev_ioctl(struct v4l2_subdev *sd,
+ 	unsigned int cmd, void *arg)
+@@ -354,7 +353,7 @@ static int cam_eeprom_init_subdev(struct cam_eeprom_ctrl_t *e_ctrl)
+ 
+ 	e_ctrl->v4l2_dev_str.internal_ops = &cam_eeprom_internal_ops;
+ 	e_ctrl->v4l2_dev_str.ops = &cam_eeprom_subdev_ops;
+-	strlcpy(e_ctrl->device_name, CAM_EEPROM_NAME,
++	strscpy(e_ctrl->device_name, CAM_EEPROM_NAME,
+ 		sizeof(e_ctrl->device_name));
+ 	e_ctrl->v4l2_dev_str.name = e_ctrl->device_name;
+ 	e_ctrl->v4l2_dev_str.sd_flags =
+@@ -369,8 +368,7 @@ static int cam_eeprom_init_subdev(struct cam_eeprom_ctrl_t *e_ctrl)
+ 	return rc;
+ }
+ 
+-static int cam_eeprom_i2c_driver_probe(struct i2c_client *client,
+-	 const struct i2c_device_id *id)
++static int cam_eeprom_i2c_driver_probe(struct i2c_client *client)
+ {
+ 	int                             rc = 0;
+ 	struct cam_eeprom_ctrl_t       *e_ctrl = NULL;
+@@ -445,7 +443,7 @@ probe_failure:
+ 	return rc;
+ }
+ 
+-static int cam_eeprom_i2c_driver_remove(struct i2c_client *client)
++static void cam_eeprom_i2c_driver_remove(struct i2c_client *client)
+ {
+ 	int                             i;
+ 	struct v4l2_subdev             *sd = i2c_get_clientdata(client);
+@@ -455,20 +453,20 @@ static int cam_eeprom_i2c_driver_remove(struct i2c_client *client)
+ 
+ 	if (!sd) {
+ 		CAM_ERR(CAM_EEPROM, "Subdevice is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	e_ctrl = (struct cam_eeprom_ctrl_t *)v4l2_get_subdevdata(sd);
+ 	if (!e_ctrl) {
+ 		CAM_ERR(CAM_EEPROM, "eeprom device is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	soc_private =
+ 		(struct cam_eeprom_soc_private *)e_ctrl->soc_info.soc_private;
+ 	if (!soc_private) {
+ 		CAM_ERR(CAM_EEPROM, "soc_info.soc_private is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_EEPROM, "i2c driver remove invoked");
+@@ -485,7 +483,7 @@ static int cam_eeprom_i2c_driver_remove(struct i2c_client *client)
+ 	v4l2_set_subdevdata(&e_ctrl->v4l2_dev_str.sd, NULL);
+ 	kfree(e_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static int cam_eeprom_spi_setup(struct spi_device *spi)
+@@ -583,7 +581,7 @@ static int cam_eeprom_spi_driver_probe(struct spi_device *spi)
+ 	return cam_eeprom_spi_setup(spi);
+ }
+ 
+-static int cam_eeprom_spi_driver_remove(struct spi_device *sdev)
++static void cam_eeprom_spi_driver_remove(struct spi_device *sdev)
+ {
+ 	int                             i;
+ 	struct v4l2_subdev             *sd = spi_get_drvdata(sdev);
+@@ -593,13 +591,13 @@ static int cam_eeprom_spi_driver_remove(struct spi_device *sdev)
+ 
+ 	if (!sd) {
+ 		CAM_ERR(CAM_EEPROM, "Subdevice is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	e_ctrl = (struct cam_eeprom_ctrl_t *)v4l2_get_subdevdata(sd);
+ 	if (!e_ctrl) {
+ 		CAM_ERR(CAM_EEPROM, "eeprom device is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	soc_info = &e_ctrl->soc_info;
+@@ -624,7 +622,7 @@ static int cam_eeprom_spi_driver_remove(struct spi_device *sdev)
+ 	v4l2_set_subdevdata(&e_ctrl->v4l2_dev_str.sd, NULL);
+ 	kfree(e_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static int32_t cam_eeprom_platform_driver_probe(
+@@ -718,7 +716,7 @@ free_e_ctrl:
+ 	return rc;
+ }
+ 
+-static int cam_eeprom_platform_driver_remove(struct platform_device *pdev)
++static void cam_eeprom_platform_driver_remove(struct platform_device *pdev)
+ {
+ 	int                        i;
+ 	struct cam_eeprom_ctrl_t  *e_ctrl;
+@@ -727,7 +725,7 @@ static int cam_eeprom_platform_driver_remove(struct platform_device *pdev)
+ 	e_ctrl = platform_get_drvdata(pdev);
+ 	if (!e_ctrl) {
+ 		CAM_ERR(CAM_EEPROM, "eeprom device is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_EEPROM, "Platform driver remove invoked");
+@@ -747,7 +745,7 @@ static int cam_eeprom_platform_driver_remove(struct platform_device *pdev)
+ 	v4l2_set_subdevdata(&e_ctrl->v4l2_dev_str.sd, NULL);
+ 	kfree(e_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_eeprom_dt_match[] = {
+diff --git a/tree/drivers/cam_sensor_module/cam_flash/cam_flash_core.c b/tree/drivers/cam_sensor_module/cam_flash/cam_flash_core.c
+index 83d732a..03a873a 100755
+--- a/tree/drivers/cam_sensor_module/cam_flash/cam_flash_core.c
++++ b/tree/drivers/cam_sensor_module/cam_flash/cam_flash_core.c
+@@ -1927,7 +1927,7 @@ int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
+ int cam_flash_publish_dev_info(struct cam_req_mgr_device_info *info)
+ {
+ 	info->dev_id = CAM_REQ_MGR_DEVICE_FLASH;
+-	strlcpy(info->name, CAM_FLASH_NAME, sizeof(info->name));
++	strscpy(info->name, CAM_FLASH_NAME, sizeof(info->name));
+ 	#ifndef OPLUS_FEATURE_CAMERA_COMMON
+ 	info->p_delay = CAM_FLASH_PIPELINE_DELAY;
+ 	#else
+diff --git a/tree/drivers/cam_sensor_module/cam_flash/cam_flash_dev.c b/tree/drivers/cam_sensor_module/cam_flash/cam_flash_dev.c
+index 02198ee..ccecff0 100755
+--- a/tree/drivers/cam_sensor_module/cam_flash/cam_flash_dev.c
++++ b/tree/drivers/cam_sensor_module/cam_flash/cam_flash_dev.c
+@@ -337,14 +337,14 @@ static long cam_flash_subdev_do_ioctl(struct v4l2_subdev *sd,
+ }
+ #endif
+ 
+-static int cam_flash_platform_remove(struct platform_device *pdev)
++static void cam_flash_platform_remove(struct platform_device *pdev)
+ {
+ 	struct cam_flash_ctrl *fctrl;
+ 
+ 	fctrl = platform_get_drvdata(pdev);
+ 	if (!fctrl) {
+ 		CAM_ERR(CAM_FLASH, "Flash device is NULL");
+-		return 0;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_FLASH, "Platform remove invoked");
+@@ -355,18 +355,15 @@ static int cam_flash_platform_remove(struct platform_device *pdev)
+ 	platform_set_drvdata(pdev, NULL);
+ 	v4l2_set_subdevdata(&fctrl->v4l2_dev_str.sd, NULL);
+ 	kfree(fctrl);
+-
+-	return 0;
+ }
+ 
+-static int32_t cam_flash_i2c_driver_remove(struct i2c_client *client)
++static void cam_flash_i2c_driver_remove(struct i2c_client *client)
+ {
+-	int32_t rc = 0;
+ 	struct cam_flash_ctrl *fctrl = i2c_get_clientdata(client);
+ 	/* Handle I2C Devices */
+ 	if (!fctrl) {
+ 		CAM_ERR(CAM_FLASH, "Flash device is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_FLASH, "i2c driver remove invoked");
+@@ -374,7 +371,6 @@ static int32_t cam_flash_i2c_driver_remove(struct i2c_client *client)
+ 	kfree(fctrl->i2c_data.per_frame);
+ 	fctrl->i2c_data.per_frame = NULL;
+ 	kfree(fctrl);
+-	return rc;
+ }
+ 
+ static int cam_flash_subdev_close(struct v4l2_subdev *sd,
+@@ -414,7 +410,7 @@ static int cam_flash_init_subdev(struct cam_flash_ctrl *fctrl)
+ {
+ 	int rc = 0;
+ 
+-	strlcpy(fctrl->device_name, CAM_FLASH_NAME,
++	strscpy(fctrl->device_name, CAM_FLASH_NAME,
+ 		sizeof(fctrl->device_name));
+ 	fctrl->v4l2_dev_str.internal_ops =
+ 		&cam_flash_internal_ops;
+@@ -644,9 +640,9 @@ free_resource:
+ 	return rc;
+ }
+ 
+-static int32_t cam_flash_i2c_driver_probe(struct i2c_client *client,
+-	const struct i2c_device_id *id)
++static int32_t cam_flash_i2c_driver_probe(struct i2c_client *client)
+ {
++	const struct i2c_device_id *id = client ? i2c_client_get_device_id(client) : NULL;
+ 	int32_t rc = 0, i = 0;
+ 	struct cam_flash_ctrl *fctrl;
+ 	struct cam_hw_soc_info *soc_info = NULL;
+diff --git a/tree/drivers/cam_sensor_module/cam_ois/cam_ois_dev.c b/tree/drivers/cam_sensor_module/cam_ois/cam_ois_dev.c
+index 667cbb4..a02f8aa 100644
+--- a/tree/drivers/cam_sensor_module/cam_ois/cam_ois_dev.c
++++ b/tree/drivers/cam_sensor_module/cam_ois/cam_ois_dev.c
+@@ -131,7 +131,7 @@ static int cam_ois_init_subdev_param(struct cam_ois_ctrl_t *o_ctrl)
+ 
+ 	o_ctrl->v4l2_dev_str.internal_ops = &cam_ois_internal_ops;
+ 	o_ctrl->v4l2_dev_str.ops = &cam_ois_subdev_ops;
+-	strlcpy(o_ctrl->device_name, CAM_OIS_NAME,
++	strscpy(o_ctrl->device_name, CAM_OIS_NAME,
+ 		sizeof(o_ctrl->device_name));
+ 	o_ctrl->v4l2_dev_str.name = o_ctrl->device_name;
+ 	o_ctrl->v4l2_dev_str.sd_flags =
+@@ -146,9 +146,9 @@ static int cam_ois_init_subdev_param(struct cam_ois_ctrl_t *o_ctrl)
+ 	return rc;
+ }
+ 
+-static int cam_ois_i2c_driver_probe(struct i2c_client *client,
+-	 const struct i2c_device_id *id)
++static int cam_ois_i2c_driver_probe(struct i2c_client *client)
+ {
++	const struct i2c_device_id *id = client ? i2c_client_get_device_id(client) : NULL;
+ 	int                          rc = 0;
+ 	struct cam_ois_ctrl_t       *o_ctrl = NULL;
+ 	struct cam_ois_soc_private  *soc_private = NULL;
+@@ -209,7 +209,7 @@ probe_failure:
+ 	return rc;
+ }
+ 
+-static int cam_ois_i2c_driver_remove(struct i2c_client *client)
++static void cam_ois_i2c_driver_remove(struct i2c_client *client)
+ {
+ 	int                             i;
+ 	struct cam_ois_ctrl_t          *o_ctrl = i2c_get_clientdata(client);
+@@ -219,7 +219,7 @@ static int cam_ois_i2c_driver_remove(struct i2c_client *client)
+ 
+ 	if (!o_ctrl) {
+ 		CAM_ERR(CAM_OIS, "ois device is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_OIS, "i2c driver remove invoked");
+@@ -241,7 +241,7 @@ static int cam_ois_i2c_driver_remove(struct i2c_client *client)
+ 	v4l2_set_subdevdata(&o_ctrl->v4l2_dev_str.sd, NULL);
+ 	kfree(o_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static int32_t cam_ois_platform_driver_probe(
+@@ -313,7 +313,7 @@ free_o_ctrl:
+ 	return rc;
+ }
+ 
+-static int cam_ois_platform_driver_remove(struct platform_device *pdev)
++static void cam_ois_platform_driver_remove(struct platform_device *pdev)
+ {
+ 	int                             i;
+ 	struct cam_ois_ctrl_t          *o_ctrl;
+@@ -324,7 +324,7 @@ static int cam_ois_platform_driver_remove(struct platform_device *pdev)
+ 	o_ctrl = platform_get_drvdata(pdev);
+ 	if (!o_ctrl) {
+ 		CAM_ERR(CAM_OIS, "ois device is NULL");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_OIS, "platform driver remove invoked");
+@@ -347,7 +347,7 @@ static int cam_ois_platform_driver_remove(struct platform_device *pdev)
+ 	v4l2_set_subdevdata(&o_ctrl->v4l2_dev_str.sd, NULL);
+ 	kfree(o_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_ois_dt_match[] = {
+diff --git a/tree/drivers/cam_sensor_module/cam_res_mgr/cam_res_mgr.c b/tree/drivers/cam_sensor_module/cam_res_mgr/cam_res_mgr.c
+index 20bd7bb..a9b3642 100755
+--- a/tree/drivers/cam_sensor_module/cam_res_mgr/cam_res_mgr.c
++++ b/tree/drivers/cam_sensor_module/cam_res_mgr/cam_res_mgr.c
+@@ -9,6 +9,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/gpio.h>
++#include <linux/gpio/driver.h>
+ #include <linux/of_gpio.h>
+ #include "cam_debug_util.h"
+ #include "cam_res_mgr_api.h"
+@@ -719,15 +720,13 @@ static int cam_res_mgr_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-static int cam_res_mgr_remove(struct platform_device *pdev)
++static void cam_res_mgr_remove(struct platform_device *pdev)
+ {
+ 	if (cam_res) {
+ 		cam_res_mgr_free_res();
+ 		kfree(cam_res);
+ 		cam_res = NULL;
+ 	}
+-
+-	return 0;
+ }
+ 
+ static const struct of_device_id cam_res_mgr_dt_match[] = {
+diff --git a/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c b/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
+index 4f27f40..dbb9bbd 100755
+--- a/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
++++ b/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
+@@ -1270,7 +1270,7 @@ int cam_sensor_publish_dev_info(struct cam_req_mgr_device_info *info)
+ 	}
+ 
+ 	info->dev_id = CAM_REQ_MGR_DEVICE_SENSOR;
+-	strlcpy(info->name, CAM_SENSOR_NAME, sizeof(info->name));
++	strscpy(info->name, CAM_SENSOR_NAME, sizeof(info->name));
+ 	if (s_ctrl->pipeline_delay >= 1 && s_ctrl->pipeline_delay <= 3)
+ 		info->p_delay = s_ctrl->pipeline_delay;
+ 	else
+diff --git a/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c b/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c
+index 7202a94..38afb8c 100755
+--- a/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c
++++ b/tree/drivers/cam_sensor_module/cam_sensor/cam_sensor_dev.c
+@@ -9,8 +9,8 @@
+ #include "cam_sensor_core.h"
+ 
+ #ifdef OPLUS_FEATURE_CAMERA_COMMON
+-#include "oplus_cam_sensor_dev.h"
+-#include "oplus_cam_sensor_core.h"
++#include "vendor_cam_sensor_dev.h"
++#include "vendor_cam_sensor_core.h"
+ #include "cam_compat.h"
+ static bool gProbe_done;
+ extern bool is_ftm_current_test;
+@@ -28,7 +28,7 @@ static long cam_sensor_subdev_ioctl(struct v4l2_subdev *sd,
+ 	struct cam_sensor_ctrl_t *s_ctrl =
+ 		v4l2_get_subdevdata(sd);
+ #ifdef OPLUS_FEATURE_CAMERA_COMMON
+-    return oplus_cam_sensor_subdev_ioctl(sd,cmd,arg);
++    return vendor_cam_sensor_subdev_ioctl(sd,cmd,arg);
+ #endif
+ 
+ 	switch (cmd) {
+@@ -127,7 +127,7 @@ static int cam_sensor_init_subdev_params(struct cam_sensor_ctrl_t *s_ctrl)
+ 		&cam_sensor_internal_ops;
+ 	s_ctrl->v4l2_dev_str.ops =
+ 		&cam_sensor_subdev_ops;
+-	strlcpy(s_ctrl->device_name, CAMX_SENSOR_DEV_NAME,
++	strscpy(s_ctrl->device_name, CAMX_SENSOR_DEV_NAME,
+ 		sizeof(s_ctrl->device_name));
+ 	s_ctrl->v4l2_dev_str.name =
+ 		s_ctrl->device_name;
+@@ -144,8 +144,7 @@ static int cam_sensor_init_subdev_params(struct cam_sensor_ctrl_t *s_ctrl)
+ 	return rc;
+ }
+ 
+-static int32_t cam_sensor_driver_i2c_probe(struct i2c_client *client,
+-	const struct i2c_device_id *id)
++static int32_t cam_sensor_driver_i2c_probe(struct i2c_client *client)
+ {
+ 	int32_t rc = 0;
+ 	int i = 0;
+@@ -220,7 +219,7 @@ free_s_ctrl:
+ 	return rc;
+ }
+ 
+-static int cam_sensor_platform_remove(struct platform_device *pdev)
++static void cam_sensor_platform_remove(struct platform_device *pdev)
+ {
+ 	int                        i;
+ 	struct cam_sensor_ctrl_t  *s_ctrl;
+@@ -229,7 +228,7 @@ static int cam_sensor_platform_remove(struct platform_device *pdev)
+ 	s_ctrl = platform_get_drvdata(pdev);
+ 	if (!s_ctrl) {
+ 		CAM_ERR(CAM_SENSOR, "sensor device is NULL");
+-		return 0;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_SENSOR, "platform remove invoked");
+@@ -246,10 +245,10 @@ static int cam_sensor_platform_remove(struct platform_device *pdev)
+ 	v4l2_set_subdevdata(&(s_ctrl->v4l2_dev_str.sd), NULL);
+ 	devm_kfree(&pdev->dev, s_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+-static int cam_sensor_driver_i2c_remove(struct i2c_client *client)
++static void cam_sensor_driver_i2c_remove(struct i2c_client *client)
+ {
+ 	int                        i;
+ 	struct cam_sensor_ctrl_t  *s_ctrl = i2c_get_clientdata(client);
+@@ -257,7 +256,7 @@ static int cam_sensor_driver_i2c_remove(struct i2c_client *client)
+ 
+ 	if (!s_ctrl) {
+ 		CAM_ERR(CAM_SENSOR, "sensor device is NULL");
+-		return 0;
++		return;
+ 	}
+ 
+ 	CAM_INFO(CAM_SENSOR, "i2c remove invoked");
+@@ -273,7 +272,7 @@ static int cam_sensor_driver_i2c_remove(struct i2c_client *client)
+ 	v4l2_set_subdevdata(&(s_ctrl->v4l2_dev_str.sd), NULL);
+ 	kfree(s_ctrl);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id cam_sensor_driver_dt_match[] = {
+diff --git a/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_cmn_header.h b/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_cmn_header.h
+index 574067f..ffbdb58 100755
+--- a/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_cmn_header.h
++++ b/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_cmn_header.h
+@@ -150,6 +150,11 @@ enum msm_camera_power_seq_type {
+ 	SENSOR_EXT_L5,
+ 	SENSOR_EXT_L6,
+ 	SENSOR_EXT_L7,
++#else
++	SENSOR_WL2866D_DVDD1,
++	SENSOR_WL2866D_DVDD2,
++	SENSOR_WL2866D_AVDD1,
++	SENSOR_WL2866D_AVDD2,
+ #endif
+ 	SENSOR_SEQ_TYPE_MAX,
+ };
+diff --git a/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c b/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c
+index d5c25ad..e787d91 100755
+--- a/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c
++++ b/tree/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c
+@@ -8,6 +8,10 @@
+ #include "cam_sensor_util.h"
+ #include "cam_mem_mgr.h"
+ #include "cam_res_mgr_api.h"
++#include "wl2866d.h"
++
++#define MAX_DELAY_TIME 65420
++#define DELAY_SETP 1000
+ 
+ #define CAM_SENSOR_PINCTRL_STATE_SLEEP "cam_suspend"
+ #define CAM_SENSOR_PINCTRL_STATE_DEFAULT "cam_default"
+@@ -1178,6 +1182,31 @@ int cam_sensor_util_request_gpio_table(
+ }
+ 
+ 
++#ifndef OPLUS_FEATURE_CAMERA_COMMON
++static int cam_sensor_wl2866d_ctrl(enum msm_camera_power_seq_type seq_type,
++	long config_val, uint16_t delay)
++{
++	int rc = 0, retry;
++	int wl2866_iotype = ((int)seq_type) - SENSOR_WL2866D_DVDD1;
++	uint16_t wl2866_time_delay;
++
++	for (retry = 0; retry < 3; retry++) {
++		rc = wl2866d_camera_power_control(wl2866_iotype, config_val);
++		if (rc >= 0)
++			break;
++	}
++	if (rc < 0)
++		return rc;
++
++	wl2866_time_delay = DELAY_SETP * delay;
++	if (MAX_DELAY_TIME < wl2866_time_delay)
++		wl2866_time_delay = MAX_DELAY_TIME;
++	if (wl2866_time_delay)
++		usleep_range(wl2866_time_delay, wl2866_time_delay + 100);
++	return 0;
++}
++#endif
++
+ static int32_t cam_sensor_validate(void *ptr, size_t remain_buf)
+ {
+ 	struct common_header *cmm_hdr = (struct common_header *)ptr;
+@@ -1274,14 +1303,18 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
+ 			scr = ptr + sizeof(struct cam_cmd_power);
+ 			tot_size = tot_size + sizeof(struct cam_cmd_power);
+ 
++			struct cam_power_settings *ps =
++				(struct cam_power_settings *)((u8 *)ptr +
++				offsetof(struct cam_cmd_power, power_settings));
++
+ 			if (pwr_cmd->count == 0)
+ 				CAM_WARN(CAM_SENSOR, "pwr_up_size is zero");
+ 
+ 			for (i = 0; i < pwr_cmd->count; i++, pwr_up++) {
+ 				power_info->power_setting[pwr_up].seq_type =
+-				pwr_cmd->power_settings[i].power_seq_type;
++				ps[i].power_seq_type;
+ 				power_info->power_setting[pwr_up].config_val =
+-				pwr_cmd->power_settings[i].config_val_low;
++				ps[i].config_val_low;
+ 				power_info->power_setting[pwr_up].delay = 0;
+ 				if (i) {
+ 					scr = scr +
+@@ -1381,18 +1414,23 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
+ 				goto free_power_settings;
+ 			}
+ 
+-			if (pwr_cmd->count == 0)
+-				CAM_ERR(CAM_SENSOR, "pwr_down size is zero");
+-
+-			for (i = 0; i < pwr_cmd->count; i++, pwr_down++) {
+-				pwr_settings =
+-				&power_info->power_down_setting[pwr_down];
+-				pwr_settings->seq_type =
+-				pwr_cmd->power_settings[i].power_seq_type;
+-				pwr_settings->config_val =
+-				pwr_cmd->power_settings[i].config_val_low;
+-				power_info->power_down_setting[pwr_down].delay
+-					= 0;
++			{
++				struct cam_power_settings *ps =
++					(struct cam_power_settings *)((u8 *)ptr +
++					offsetof(struct cam_cmd_power, power_settings));
++
++				if (pwr_cmd->count == 0)
++					CAM_ERR(CAM_SENSOR, "pwr_down size is zero");
++
++				for (i = 0; i < pwr_cmd->count; i++, pwr_down++) {
++					pwr_settings =
++					&power_info->power_down_setting[pwr_down];
++					pwr_settings->seq_type =
++					ps[i].power_seq_type;
++					pwr_settings->config_val =
++					ps[i].config_val_low;
++					power_info->power_down_setting[pwr_down].delay
++						= 0;
+ 				if (i) {
+ 					scr = scr +
+ 						sizeof(
+@@ -1402,16 +1440,17 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
+ 						sizeof(
+ 						struct cam_power_settings);
+ 				}
+-				if (tot_size > cmd_length) {
+-					CAM_ERR(CAM_SENSOR,
+-						"Command Buffer is wrong");
+-					rc = -EINVAL;
+-					goto free_power_settings;
+-				}
+-				CAM_DBG(CAM_SENSOR,
+-					"Seq Type[%d]: %d Config_val: %ld",
+-					pwr_down, pwr_settings->seq_type,
+-					pwr_settings->config_val);
++			if (tot_size > cmd_length) {
++				CAM_ERR(CAM_SENSOR,
++					"Command Buffer is wrong");
++				rc = -EINVAL;
++				goto free_power_settings;
++			}
++			CAM_DBG(CAM_SENSOR,
++				"Seq Type[%d]: %d Config_val: %ld",
++				pwr_down, pwr_settings->seq_type,
++				pwr_settings->config_val);
++			}
+ 			}
+ 			last_cmd_type = CAMERA_SENSOR_CMD_TYPE_PWR_DOWN;
+ 			ptr = (void *) scr;
+@@ -2205,6 +2244,21 @@ int cam_sensor_core_power_up(struct cam_sensor_power_ctrl_t *ctrl,
+ 				CAM_ERR(CAM_SENSOR, "error user_cnt overflow  power seq type %d",power_setting->seq_type);
+ 			}
+ 			break;
++#else
++		case SENSOR_WL2866D_DVDD1:
++		case SENSOR_WL2866D_DVDD2:
++		case SENSOR_WL2866D_AVDD1:
++		case SENSOR_WL2866D_AVDD2:
++			rc = cam_sensor_wl2866d_ctrl(power_setting->seq_type,
++				power_setting->config_val,
++				power_setting->delay);
++			if (rc < 0) {
++				CAM_ERR(CAM_SENSOR,
++					"wl2866d power up seq %d failed rc=%d",
++					power_setting->seq_type, rc);
++				goto power_up_failed;
++			}
++			break;
+ #endif
+ 
+ 		default:
+@@ -2538,6 +2592,18 @@ int cam_sensor_util_power_down(struct cam_sensor_power_ctrl_t *ctrl,
+ 			}
+ 			mutex_unlock(&cam_ldo_mutex);
+ 			break;
++#else
++		case SENSOR_WL2866D_DVDD1:
++		case SENSOR_WL2866D_DVDD2:
++		case SENSOR_WL2866D_AVDD1:
++		case SENSOR_WL2866D_AVDD2:
++			ret = cam_sensor_wl2866d_ctrl(pd->seq_type,
++				pd->config_val, pd->delay);
++			if (ret < 0)
++				CAM_ERR(CAM_SENSOR,
++					"wl2866d power down seq %d failed rc=%d",
++					pd->seq_type, ret);
++			break;
+ #endif
+ 
+ 		default:
+diff --git a/tree/drivers/cam_smmu/cam_smmu_api.c b/tree/drivers/cam_smmu/cam_smmu_api.c
+index 56a5a09..53c841f 100644
+--- a/tree/drivers/cam_smmu/cam_smmu_api.c
++++ b/tree/drivers/cam_smmu/cam_smmu_api.c
+@@ -15,7 +15,7 @@
+ #include <linux/workqueue.h>
+ #include <linux/genalloc.h>
+ #include <linux/debugfs.h>
+-#include <linux/dma-iommu.h>
++/* #include <linux/dma-iommu.h> */
+ #include <soc/qcom/secure_buffer.h>
+ 
+ #include <media/cam_req_mgr.h>
+@@ -1439,7 +1439,7 @@ int cam_smmu_alloc_firmware(int32_t smmu_hdl,
+ 		firmware_start,
+ 		(phys_addr_t) icp_fw.fw_hdl,
+ 		firmware_len,
+-		IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);
++		IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV, GFP_KERNEL);
+ 
+ 	if (rc) {
+ 		CAM_ERR(CAM_SMMU, "Failed to map FW into IOMMU");
+@@ -1587,7 +1587,7 @@ int cam_smmu_alloc_qdss(int32_t smmu_hdl,
+ 		qdss_start,
+ 		qdss_phy_addr,
+ 		qdss_len,
+-		IOMMU_READ|IOMMU_WRITE);
++		IOMMU_READ|IOMMU_WRITE, GFP_KERNEL);
+ 
+ 	if (rc) {
+ 		CAM_ERR(CAM_SMMU, "Failed to map QDSS into IOMMU");
+@@ -1872,7 +1872,7 @@ int cam_smmu_reserve_sec_heap(int32_t smmu_hdl,
+ 		sec_heap_iova,
+ 		secheap_buf->table->sgl,
+ 		secheap_buf->table->orig_nents,
+-		prot);
++		prot, GFP_KERNEL);
+ 	if (size != sec_heap_iova_len) {
+ 		CAM_ERR(CAM_SMMU,
+ 			"IOMMU mapping failed size=%zu, sec_heap_iova_len=%zu",
+@@ -2023,7 +2023,7 @@ static int cam_smmu_map_buffer_validate(struct dma_buf *buf,
+ 			prot |= IOMMU_CACHE;
+ 
+ 		size = iommu_map_sg(domain, iova, table->sgl, table->orig_nents,
+-				prot);
++				prot, GFP_KERNEL);
+ 
+ 		if (size < 0) {
+ 			CAM_ERR(CAM_SMMU, "IOMMU mapping failed");
+@@ -2505,7 +2505,7 @@ static int cam_smmu_alloc_scratch_buffer_add_to_list(int idx,
+ 		iova,
+ 		table->sgl,
+ 		table->nents,
+-		iommu_dir) != virt_len) {
++		iommu_dir, GFP_KERNEL) != virt_len) {
+ 		CAM_ERR(CAM_SMMU, "iommu_map_sg() failed");
+ 		goto err_iommu_map;
+ 	}
+@@ -4152,7 +4152,7 @@ static int cam_smmu_probe(struct platform_device *pdev)
+ 	return rc;
+ }
+ 
+-static int cam_smmu_remove(struct platform_device *pdev)
++static void cam_smmu_remove(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 
+@@ -4168,7 +4168,7 @@ static int cam_smmu_remove(struct platform_device *pdev)
+ 
+ 	debugfs_remove_recursive(iommu_cb_set.dentry);
+ 	iommu_cb_set.dentry = NULL;
+-	return 0;
++	return;
+ }
+ 
+ static struct platform_driver cam_smmu_driver = {
+diff --git a/tree/drivers/cam_sync/cam_sync.c b/tree/drivers/cam_sync/cam_sync.c
+index 7534528..12c491a 100644
+--- a/tree/drivers/cam_sync/cam_sync.c
++++ b/tree/drivers/cam_sync/cam_sync.c
+@@ -963,7 +963,7 @@ static int cam_sync_media_controller_init(struct sync_device *sync_dev,
+ 		return -ENOMEM;
+ 
+ 	media_device_init(sync_dev->v4l2_dev.mdev);
+-	strlcpy(sync_dev->v4l2_dev.mdev->model, CAM_SYNC_DEVICE_NAME,
++	strscpy(sync_dev->v4l2_dev.mdev->model, CAM_SYNC_DEVICE_NAME,
+ 			sizeof(sync_dev->v4l2_dev.mdev->model));
+ 	sync_dev->v4l2_dev.mdev->dev = &(pdev->dev);
+ 
+@@ -1085,7 +1085,7 @@ static int cam_sync_probe(struct platform_device *pdev)
+ 	if (rc < 0)
+ 		goto register_fail;
+ 
+-	strlcpy(sync_dev->vdev->name, CAM_SYNC_NAME,
++	strscpy(sync_dev->vdev->name, CAM_SYNC_NAME,
+ 				sizeof(sync_dev->vdev->name));
+ 	sync_dev->vdev->release  = video_device_release;
+ 	sync_dev->vdev->fops     = &cam_sync_v4l2_fops;
+@@ -1143,7 +1143,7 @@ vdev_fail:
+ 	return rc;
+ }
+ 
+-static int cam_sync_remove(struct platform_device *pdev)
++static void cam_sync_remove(struct platform_device *pdev)
+ {
+ 	v4l2_device_unregister(sync_dev->vdev->v4l2_dev);
+ 	cam_sync_media_controller_cleanup(sync_dev);
+@@ -1153,7 +1153,7 @@ static int cam_sync_remove(struct platform_device *pdev)
+ 	kfree(sync_dev);
+ 	sync_dev = NULL;
+ 
+-	return 0;
++	return;
+ }
+ 
+ static struct platform_device cam_sync_device = {
+diff --git a/tree/drivers/cam_sync/cam_sync_util.c b/tree/drivers/cam_sync/cam_sync_util.c
+index f632212..181115a 100644
+--- a/tree/drivers/cam_sync/cam_sync_util.c
++++ b/tree/drivers/cam_sync/cam_sync_util.c
+@@ -36,7 +36,7 @@ int cam_sync_init_row(struct sync_table_row *table,
+ 	memset(row, 0, sizeof(*row));
+ 
+ 	if (name)
+-		strlcpy(row->name, name, SYNC_DEBUG_NAME_LEN);
++		strscpy(row->name, name, SYNC_DEBUG_NAME_LEN);
+ 	INIT_LIST_HEAD(&row->parents_list);
+ 	INIT_LIST_HEAD(&row->children_list);
+ 	row->type = type;
+diff --git a/tree/drivers/cam_utils/cam_compat.h b/tree/drivers/cam_utils/cam_compat.h
+index 2de6491..d9b31aa 100755
+--- a/tree/drivers/cam_utils/cam_compat.h
++++ b/tree/drivers/cam_utils/cam_compat.h
+@@ -8,7 +8,7 @@
+ 
+ #include <linux/version.h>
+ #include <linux/dma-buf.h>
+-#include <linux/dma-iommu.h>
++#include <linux/iommu.h>
+ 
+ #include "cam_csiphy_dev.h"
+ #include "cam_cpastop_hw.h"
+diff --git a/tree/drivers/cam_utils/cam_cx_ipeak.h b/tree/drivers/cam_utils/cam_cx_ipeak.h
+index ab06952..5161848 100644
+--- a/tree/drivers/cam_utils/cam_cx_ipeak.h
++++ b/tree/drivers/cam_utils/cam_cx_ipeak.h
+@@ -8,10 +8,32 @@
+ 
+ #include "cam_soc_util.h"
+ 
++#if IS_ENABLED(CONFIG_QCOM_CX_IPEAK)
++
+ int cam_cx_ipeak_register_cx_ipeak(struct cam_hw_soc_info *soc_info);
+ 
+ int cam_cx_ipeak_update_vote_cx_ipeak(struct cam_hw_soc_info *soc_info,
+ 	int32_t apply_level);
+ int cam_cx_ipeak_unvote_cx_ipeak(struct cam_hw_soc_info *soc_info);
+ 
++#else
++
++static inline int cam_cx_ipeak_register_cx_ipeak(struct cam_hw_soc_info *soc_info)
++{
++	return 0;
++}
++
++static inline int cam_cx_ipeak_update_vote_cx_ipeak(struct cam_hw_soc_info *soc_info,
++	int32_t apply_level)
++{
++	return 0;
++}
++
++static inline int cam_cx_ipeak_unvote_cx_ipeak(struct cam_hw_soc_info *soc_info)
++{
++	return 0;
++}
++
++#endif /* CONFIG_QCOM_CX_IPEAK */
++
+ #endif /* _CAM_CX_IPEAK_H_ */
+diff --git a/tree/drivers/cam_utils/cam_soc_icc.c b/tree/drivers/cam_utils/cam_soc_icc.c
+index 147d802..9a17641 100644
+--- a/tree/drivers/cam_utils/cam_soc_icc.c
++++ b/tree/drivers/cam_utils/cam_soc_icc.c
+@@ -78,6 +78,7 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
+ {
+ 	struct cam_soc_bus_client *bus_client = NULL;
+ 	struct cam_soc_bus_client_data *bus_client_data = NULL;
++	struct device_node *np = pdev->dev.of_node;
+ 	int rc = 0;
+ 
+ 	bus_client = kzalloc(sizeof(struct cam_soc_bus_client), GFP_KERNEL);
+@@ -100,11 +101,16 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
+ 
+ 	bus_client->client_data = bus_client_data;
+ 	bus_client->common_data = common_data;
+-	bus_client_data->icc_data = icc_get(&pdev->dev,
+-		bus_client->common_data->src_id,
+-		bus_client->common_data->dst_id);
++
++	if (dev_node)
++		pdev->dev.of_node = dev_node;
++	bus_client_data->icc_data = of_icc_get(&pdev->dev,
++		bus_client->common_data->name);
++	pdev->dev.of_node = np;
++
+ 	if (IS_ERR_OR_NULL(bus_client_data->icc_data)) {
+-		CAM_ERR(CAM_UTIL, "failed in register bus client");
++		CAM_ERR(CAM_UTIL, "failed in register bus client for %s",
++			bus_client->common_data->name);
+ 		rc = -EINVAL;
+ 		goto error;
+ 	}
+@@ -131,20 +137,24 @@ error:
+ 	*client = NULL;
+ end:
+ 	return rc;
+-
+ }
+ 
+ void cam_soc_bus_client_unregister(void **client)
+ {
+ 	struct cam_soc_bus_client *bus_client =
+ 		(struct cam_soc_bus_client *) (*client);
+-	struct cam_soc_bus_client_data *bus_client_data =
+-		(struct cam_soc_bus_client_data *) bus_client->client_data;
++	struct cam_soc_bus_client_data *bus_client_data;
+ 
+-	icc_put(bus_client_data->icc_data);
+-	kfree(bus_client_data);
+-	bus_client->client_data = NULL;
++	if (!bus_client)
++		return;
++
++	bus_client_data = (struct cam_soc_bus_client_data *) bus_client->client_data;
++	if (bus_client_data && bus_client_data->icc_data)
++		icc_put(bus_client_data->icc_data);
++	if (bus_client_data) {
++		kfree(bus_client_data);
++		bus_client->client_data = NULL;
++	}
+ 	kfree(bus_client);
+ 	*client = NULL;
+-
+ }
+diff --git a/tree/drivers/cam_utils/cam_soc_util.c b/tree/drivers/cam_utils/cam_soc_util.c
+index 182f3f6..b5a368a 100755
+--- a/tree/drivers/cam_utils/cam_soc_util.c
++++ b/tree/drivers/cam_utils/cam_soc_util.c
+@@ -606,9 +606,9 @@ int cam_soc_util_set_clk_duty_cycle(struct clk *clk, const char *clk_name,
+         CAM_ERR(CAM_UTIL, "enable failed for %s: rc(%d)", clk_name, rc);
+         return rc;
+     }
+-#endif
+     return rc;
+ }
++#endif
+ 
+ int cam_soc_util_clk_enable(struct clk *clk, const char *clk_name,
+ 	int32_t clk_rate)
+@@ -1324,14 +1324,18 @@ int cam_soc_util_get_dt_properties(struct cam_hw_soc_info *soc_info)
+ 			soc_info->dev_name);
+ 		rc = 0;
+ 	} else {
+-		soc_info->irq_line =
+-			platform_get_resource_byname(soc_info->pdev,
+-			IORESOURCE_IRQ, soc_info->irq_name);
+-		if (!soc_info->irq_line) {
++		int irq = platform_get_irq_byname(soc_info->pdev,
++			soc_info->irq_name);
++		if (irq <= 0) {
+ 			CAM_ERR(CAM_UTIL, "no irq resource");
+ 			rc = -ENODEV;
+ 			return rc;
+ 		}
++		soc_info->irq_line_res.start = irq;
++		soc_info->irq_line_res.end = irq;
++		soc_info->irq_line_res.name = soc_info->irq_name;
++		soc_info->irq_line_res.flags = IORESOURCE_IRQ;
++		soc_info->irq_line = &soc_info->irq_line_res;
+ 	}
+ 
+ 	rc = of_property_read_string_index(of_node, "compatible", 0,
+diff --git a/tree/drivers/cam_utils/cam_soc_util.h b/tree/drivers/cam_utils/cam_soc_util.h
+index 5499351..4068e27 100755
+--- a/tree/drivers/cam_utils/cam_soc_util.h
++++ b/tree/drivers/cam_utils/cam_soc_util.h
+@@ -221,6 +221,7 @@ struct cam_hw_soc_info {
+ 	void                           *soc_private;
+ 
+ 	const char                     *flash_name;
++	struct resource                 irq_line_res;
+ };
+ 
+ /**
+diff --git a/tree/drivers/cam_utils/cam_trace.h b/tree/drivers/cam_utils/cam_trace.h
+index be30708..e50dcaf 100644
+--- a/tree/drivers/cam_utils/cam_trace.h
++++ b/tree/drivers/cam_utils/cam_trace.h
+@@ -32,7 +32,7 @@ TRACE_EVENT(cam_context_state,
+ 	TP_fast_assign(
+ 		__entry->ctx = ctx;
+ 		__entry->state = ctx->state;
+-		__assign_str(name, name);
++		__assign_str(name);
+ 	),
+ 	TP_printk(
+ 		"%s: State ctx=%p ctx_state=%u",
+@@ -76,8 +76,8 @@ TRACE_EVENT(cam_log_event,
+ 		__field(uint64_t, val2)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(string1, string1);
+-		__assign_str(string2, string2);
++		__assign_str(string1);
++		__assign_str(string2);
+ 		__entry->val1 = val1;
+ 		__entry->val2 = val2;
+ 	),
+@@ -96,7 +96,7 @@ TRACE_EVENT(cam_icp_fw_dbg,
+ 		__field(uint64_t, timestamp)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(dbg_message, dbg_message);
++		__assign_str(dbg_message);
+ 		__entry->timestamp = timestamp;
+ 	),
+ 	TP_printk(
+@@ -115,7 +115,7 @@ TRACE_EVENT(cam_buf_done,
+ 		__field(uint64_t, request)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(ctx_type, ctx_type);
++		__assign_str(ctx_type);
+ 		__entry->ctx = ctx;
+ 		__entry->request = req->request_id;
+ 	),
+@@ -133,7 +133,7 @@ TRACE_EVENT(cam_apply_req,
+ 		__field(uint64_t, req_id)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(entity, entity);
++		__assign_str(entity);
+ 		__entry->req_id = req_id;
+ 	),
+ 	TP_printk(
+@@ -177,7 +177,7 @@ TRACE_EVENT(cam_req_mgr_connect_device,
+ 		__field(void*, session)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(name, info->name);
++		__assign_str(name);
+ 		__entry->id      = info->dev_id;
+ 		__entry->delay   = info->p_delay;
+ 		__entry->link    = link;
+@@ -203,7 +203,7 @@ TRACE_EVENT(cam_req_mgr_apply_request,
+ 		__field(void*, session)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(name, dev->dev_info.name);
++		__assign_str(name);
+ 		__entry->dev_id  = dev->dev_info.dev_id;
+ 		__entry->req_id  = req->request_id;
+ 		__entry->link    = link;
+@@ -234,7 +234,7 @@ TRACE_EVENT(cam_req_mgr_add_req,
+ 		__field(void*, session)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(name, dev->dev_info.name);
++		__assign_str(name);
+ 		__entry->dev_id    = dev->dev_info.dev_id;
+ 		__entry->req_id    = add_req->req_id;
+ 		__entry->slot_id   = idx;
+@@ -269,8 +269,8 @@ TRACE_EVENT(cam_delay_detect,
+ 		__field(int32_t, rc)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(entity, entity);
+-		__assign_str(text, text);
++		__assign_str(entity);
++		__assign_str(text);
+ 		__entry->req_id      = req_id;
+ 		__entry->ctx_id      = ctx_id;
+ 		__entry->link_hdl    = link_hdl;
+@@ -293,7 +293,7 @@ TRACE_EVENT(cam_submit_to_hw,
+ 		__field(uint64_t, req_id)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(entity, entity);
++		__assign_str(entity);
+ 		__entry->req_id = req_id;
+ 	),
+ 	TP_printk(
+@@ -310,7 +310,7 @@ TRACE_EVENT(cam_irq_activated,
+ 		__field(uint32_t, irq_type)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(entity, entity);
++		__assign_str(entity);
+ 		__entry->irq_type = irq_type;
+ 	),
+ 	TP_printk(
+@@ -327,7 +327,7 @@ TRACE_EVENT(cam_irq_handled,
+ 		__field(uint32_t, irq_type)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(entity, entity);
++		__assign_str(entity);
+ 		__entry->irq_type = irq_type;
+ 	),
+ 	TP_printk(
+@@ -344,7 +344,7 @@ TRACE_EVENT(cam_cdm_cb,
+ 		__field(uint32_t, status)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(entity, entity);
++		__assign_str(entity);
+ 		__entry->status = status;
+ 	),
+ 	TP_printk(
+diff --git a/tree/drivers/camera_main.c b/tree/drivers/camera_main.c
+index 6add633..37e2140 100755
+--- a/tree/drivers/camera_main.c
++++ b/tree/drivers/camera_main.c
+@@ -44,6 +44,7 @@
+ #include "cam_custom_sub_mod_dev.h"
+ 
+ #include "cam_debug_util.h"
++#include "wl2866d.h"
+ #include "ope_dev_intf.h"
+ #include "cam_csid_ppi100.h"
+ #include "cam_tfe_dev.h"
+@@ -95,6 +96,7 @@ static const struct camera_submodule_component camera_sensor[] = {
+ 	{&cam_eeprom_driver_init, &cam_eeprom_driver_exit},
+ 	{&cam_ois_driver_init, &cam_ois_driver_exit},
+ 	{&cam_flash_init_module, &cam_flash_exit_module},
++	{&cam_wl2866_init_module, &cam_wl2866_exit_module},
+ #endif
+ };
+ 
+@@ -284,3 +286,5 @@ module_exit(camera_exit);
+ 
+ MODULE_DESCRIPTION("Spectra camera driver");
+ MODULE_LICENSE("GPL v2");
++
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/tree/drivers/wl2866d/wl2866d.c b/tree/drivers/wl2866d/wl2866d.c
+new file mode 100644
+index 0000000..98a1505
+--- /dev/null
++++ b/tree/drivers/wl2866d/wl2866d.c
+@@ -0,0 +1,758 @@
++/*
++ * Copyright (C) 2022 XiaoMi, Inc.
++ */
++#include <linux/module.h>
++#include <linux/init.h>
++#include <linux/slab.h>
++#include <linux/ctype.h>
++#include <linux/types.h>
++#include <linux/delay.h>
++#include <linux/of_device.h>
++#include <linux/i2c.h>
++#include <linux/of_gpio.h>
++#include <linux/regulator/consumer.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/uaccess.h>
++#include "wl2866d.h"
++
++#define WL2866D_MAX_CONFIG_NUM 16
++#define WL2866D_IO_REG_LIMIT 20
++#define WL2866D_IO_BUFFER_LIMIT 128
++#define WL2866D_MISC_MAJOR 250
++
++#define CONTROL_GPIO54_ENABLE 1
++
++#define WL2866D_PWR_NUMBER 4
++static const char* wl2866d_pwr_name[WL2866D_PWR_NUMBER]={
++	"WL2866D_DVDD1",
++	"WL2866D_DVDD2",
++	"WL2866D_AVDD1",
++	"WL2866D_AVDD2",
++};
++static int wl2866d_pwr_value[WL2866D_PWR_NUMBER]={
++	1200, 1050, 2800, 2800
++};
++struct wl2866d_map {
++	u8 reg;
++	int value;
++};
++static const struct  wl2866d_map  wl2866d_on_config[] = {
++	{0x03, 0x64},    //DVDD1    1.2 V
++	{0x04, 0x4B},    //DVDD2    1.05 V
++	{0x05, 0x80},    //AVDD1    2.8 V
++	{0x06, 0x80},    //AVDD2    2.8 v
++	{0x0E, 0x0F},
++	{0x0E, 0x00},
++	{0x02, 0x8F},
++	{0x02, 0x00},
++};
++
++/*!
++ * reg_value struct
++ */
++struct reg_value {
++    u8 u8Add;
++    u8 u8Val;
++};
++
++/*!
++ * wl2866d_data_t struct
++ */
++struct wl2866d_data_t {
++    struct i2c_client *i2c_client;
++    struct regulator *vin1_regulator;
++    u32 vin1_vol;
++    struct regulator *vin2_regulator;
++    u32 vin2_vol;
++    int en_gpio;
++    u8 chip_id;
++    u8 id_reg;
++    u8 id_val;
++    u8 id_val1;
++    u8 init_num;
++    struct reg_value inits[WL2866D_MAX_CONFIG_NUM];
++    u32 offset;
++    bool on;
++};
++
++/*!
++ * wl2866d_data
++ */
++static struct wl2866d_data_t wl2866d_data;
++struct mutex wl2866d_mutex;
++#if CONTROL_GPIO54_ENABLE
++static int iov_gpio; //gpio54, i2c pull control
++#endif
++
++/*!
++ * wl2866d write reg function
++ *
++ * @param reg u8
++ * @param val u8
++ * @return  Error code indicating success or failure
++ */
++static s32 wl2866d_write_reg(u8 reg, u8 val)
++{
++    u8 au8Buf[2] = {0};
++    au8Buf[0] = reg;
++    au8Buf[1] = val;
++    if (i2c_master_send(wl2866d_data.i2c_client, au8Buf, 2) < 0)
++    {
++        pr_err("%s:write reg error:reg=%x,val=%x\n",
++            __func__, reg, val);
++        return -1;
++    }
++
++    return 0;
++}
++
++/*!
++ * wl2866d read reg function
++ *
++ * @param reg u8
++ * @param val u8 *
++ * @return  Error code indicating success or failure
++ */
++static int wl2866d_read_reg(u8 reg, u8 *val)
++{
++    u8 au8RegBuf[1] = {0};
++    u8 u8RdVal = 0;
++    au8RegBuf[0] = reg;
++    if (1 != i2c_master_send(wl2866d_data.i2c_client, au8RegBuf, 1))
++    {
++        pr_err("%s:write reg error:reg=%x\n", __func__, reg);
++        return -1;
++    }
++    if (1 != i2c_master_recv(wl2866d_data.i2c_client, &u8RdVal, 1))
++    {
++        pr_err("%s:read reg error:reg=%x,val=%x\n",
++                __func__, reg, u8RdVal);
++        return -1;
++    }
++    *val = u8RdVal;
++    printk("wl2866d_read_reg %02x@%02x\n", u8RdVal, reg);
++    return 0;
++}
++
++#if CONTROL_GPIO54_ENABLE
++static void enable_i2c_pullup(void)
++{
++    int ret = 0;
++    printk("try control gpio 54\n");
++    if (!gpio_is_valid(iov_gpio))
++    {
++        pr_err("no iov pin available--no return");
++        //return -EINVAL;
++    }
++    else{
++        ret = devm_gpio_request_one(&wl2866d_data.i2c_client->dev, iov_gpio,
++            GPIOF_OUT_INIT_HIGH, "wl2866d_iov");
++        if (ret < 0)
++        {
++            pr_err("wl2866d_iov request failed %d\n", ret);
++            //return ret;
++        }
++        else
++        {
++            pr_debug("%s: iov request ok\n", __func__);
++            gpio_direction_output(iov_gpio, 1);
++            printk("wl2866d:iov_gpio set high, free it.\n");
++            devm_gpio_free(&wl2866d_data.i2c_client->dev, iov_gpio);
++        }
++    }
++}
++#endif
++
++/*!
++ * wl2866d power on function
++ *
++ * @param dev struct device *
++ * @return  Error code indicating success or failure
++ */
++static int wl2866d_power_on(struct device *dev)
++{
++    int ret = 0;
++    wl2866d_data.on = false;
++
++    mutex_init(&wl2866d_mutex);
++    wl2866d_data.en_gpio = of_get_named_gpio(dev->of_node, "en-gpio", 0);
++    if (!gpio_is_valid(wl2866d_data.en_gpio))
++    {
++        pr_err("no en pin available");
++        return -EINVAL;
++    }
++
++    ret = devm_gpio_request_one(dev, wl2866d_data.en_gpio,
++        GPIOF_OUT_INIT_LOW, "wl2866d_en");
++    if (ret < 0)
++    {
++        pr_err("wl2866d_en request failed %d\n", ret);
++        return ret;
++    } else {
++		gpio_direction_output(wl2866d_data.en_gpio, 0);
++		printk("wl2866d:en_gpio set low\n");
++    }
++
++#if CONTROL_GPIO54_ENABLE
++    iov_gpio = of_get_named_gpio(dev->of_node, "iov-gpio", 0);
++    enable_i2c_pullup();
++#endif
++    return 0;
++}
++static int wl2866d_init_register(void)
++{
++    int i = 0;
++    int rc = -1;
++    u8 reg[16] = {0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
++    u8 val[16] = {0x00,0x00,0x8f,0x64,0x4b,0x80,0x80,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
++
++    for(i = 0; i < 16; i++){
++        rc = wl2866d_write_reg(reg[i],val[i]);
++		if(rc) {
++			pr_err("%s write 0x%x 0x%x failed\n", __func__, reg[i], val[i]);
++			return -1;
++		}
++    }
++
++    return 0;
++}
++
++/*!
++ * wl2866d match id function
++ *
++ * @param dev struct device *
++ * @return  Error code indicating success or failure
++ */
++static int wl2866d_match_id(struct device *dev)
++{
++    int ret = 0;
++
++    ret = of_property_read_u32(dev->of_node, "id_reg",
++        (u32 *) &(wl2866d_data.id_reg));
++    if (ret)
++    {
++        pr_err("id_reg missing or invalid\n");
++        return ret;
++    }
++
++    ret = of_property_read_u32(dev->of_node, "id_val",
++                (u32 *) &(wl2866d_data.id_val));
++    if (ret)
++    {
++        pr_err("id_val missing or invalid\n");
++        return ret;
++    }
++
++    ret = of_property_read_u32(dev->of_node, "id_val1",
++                (u32 *) &(wl2866d_data.id_val1));
++    if (ret)
++    {
++        pr_err("id_val1 missing or invalid\n");
++        return ret;
++    }
++
++    ret = wl2866d_read_reg(wl2866d_data.id_reg, &(wl2866d_data.chip_id));
++    if (ret < 0 ||
++	    (wl2866d_data.chip_id != wl2866d_data.id_val &&
++	     wl2866d_data.chip_id != wl2866d_data.id_val1)
++	    ) {
++        pr_err("wl2866d: is not found %d %x\n", ret, wl2866d_data.chip_id);
++        return -ENODEV;
++    }
++    pr_info("wl2866d: is found %d\n", wl2866d_data.chip_id);
++    return 0;
++}
++
++/*!
++ * wl2866d init dev function
++ *
++ * @param dev struct device *
++ * @return  Error code indicating success or failure
++ */
++static int cam_wl2866_init_module_dev(struct device *dev)
++{
++    int ret = 0, i = 0;
++    u32 inits[32];
++    ret = of_property_read_u32(dev->of_node, "init_num",
++        (u32 *) &(wl2866d_data.init_num));
++    if (ret || wl2866d_data.init_num > 16)
++    {
++        pr_err("init_num missing or invalid\n");
++        return ret ? ret : -EINVAL;
++    }
++
++    ret = of_property_read_u32_array(dev->of_node, "inits",
++        inits, wl2866d_data.init_num * 2);
++    if (ret)
++    {
++        pr_err("inits missing or invalid\n");
++        return ret;
++    }
++
++    for (i = 0; i < wl2866d_data.init_num; i++)
++    {
++        wl2866d_data.inits[i].u8Add = inits[i * 2 + 0];
++        wl2866d_data.inits[i].u8Val = inits[i * 2 + 1];
++        ret = wl2866d_write_reg(wl2866d_data.inits[i].u8Add, wl2866d_data.inits[i].u8Val);
++        if (ret < 0 )
++        {
++            pr_err("wl2866d: update failed %d\n", ret);
++            return ret;
++        }
++    }
++    printk("wl2866d:init done\n");
++    return 0;
++}
++
++//bit0:DVDD1, bit1:DVDD2, bit2:AVDD1, bit3:AVDD2
++int wl2866d_camera_power_control(unsigned int out_iotype, int is_power_on)
++{
++    int ret = -1;
++    unsigned char reg_val = 0, reg_read;
++
++    if (!wl2866d_data.on){
++	    pr_err("wl2866d probe fail the function is not available\n");
++	    return ret;
++    }
++
++    if(out_iotype > OUT_AVDD2){
++	    pr_err("out_iotype > OUT_AVDD2, para err\n");
++	    return ret;
++    }
++
++    mutex_lock(&wl2866d_mutex);
++    ret = wl2866d_read_reg(wl2866d_on_config[VOL_ENABLE].reg, &reg_val);
++    if (ret < 0)
++    {
++	    pr_err("wl2866d: read power out control reg failed\n");
++	    goto fail_return;
++    }
++    printk("wl2866d pwr_ctrl: %s\n", wl2866d_pwr_name[out_iotype]);
++
++	/* Enable DISCHARGE mode to avoid leakage */
++    ret = wl2866d_write_reg(wl2866d_on_config[DISCHARGE_ENABLE].reg, wl2866d_on_config[DISCHARGE_ENABLE].value);
++    if(ret < 0)
++    {
++        pr_err("wl2866d set discharge enable failed \n");
++    }
++
++    if(is_power_on) {
++	    if(reg_val == 0) {
++#if CONTROL_GPIO54_ENABLE
++		    enable_i2c_pullup();
++#endif
++	    }
++	    printk("wl2866d pwr_ctrl: power on, set voltage %d\n",
++			    wl2866d_pwr_value[out_iotype]);
++	    ret = wl2866d_read_reg(wl2866d_on_config[out_iotype].reg, &reg_read);
++	    if(ret < 0 || reg_read != wl2866d_on_config[out_iotype].value){
++			ret = wl2866d_write_reg(wl2866d_on_config[out_iotype].reg,
++						wl2866d_on_config[out_iotype].value);
++		    if (ret < 0 )
++		    {
++			    pr_err("wl2866d: set voltage fail %d\n", out_iotype);
++			    goto fail_return;
++		    }
++	    } else {
++		    printk("wl2866d: voltage is right, no need write reg\n");
++        }
++	    reg_val |= 1 << out_iotype;
++	    printk("wl2866d pwr_ctrl: power on, set reg %02x\n", reg_val);
++
++        if ((1050000 == is_power_on) &&  (OUT_DVDD1 == out_iotype)) {
++			ret = wl2866d_write_reg(wl2866d_on_config[out_iotype].reg, 0x4B);
++            if (ret < 0)
++                printk("hzk wl2866d pwr_ctrl set DVDD1 voltage failed\n");
++            else
++                printk("hzk set DVDD1 to 1.05V\n");
++
++        }
++    }
++    else{
++	    reg_val &= ~(1 << out_iotype);
++	    printk("wl2866d pwr_ctrl: power off, set reg %02x\n", reg_val);
++    }
++
++    ret = wl2866d_write_reg(wl2866d_on_config[VOL_ENABLE].reg, reg_val);
++    if (ret < 0) {
++	    pr_err("wl2866d set %d enable failed\n", out_iotype);
++	    goto fail_return;
++    }
++
++fail_return:
++    mutex_unlock(&wl2866d_mutex);
++    return ret;
++}
++EXPORT_SYMBOL(wl2866d_camera_power_control);
++
++/*!
++ * wl2866d GetHexCh function
++ *
++ * @param value u8
++ * @param shift int
++ * @return char value
++ */
++static char GetHexCh(
++    u8 value,
++    int shift)
++{
++    u8 data = (value >> shift) & 0x0F;
++    char ch = 0;
++    if(data >= 10)
++    {
++        ch = data - 10  + 'A';
++    }
++    else if (data >= 0)
++    {
++        ch = data + '0';
++    }
++    return ch;
++}
++
++/*!
++ * wl2866d read function
++ *
++ * @param file struct file *
++ * @param buf char __user *
++ * @param count size_t
++ * @param offset loff_t *
++ * @return  read count
++ */
++static ssize_t wl2866d_read(
++    struct file *file,
++    char __user *buf,
++    size_t count,
++    loff_t *offset)
++{
++    char *buffer = NULL;
++    int ret = 0, num = 0, i = 0;
++    u8 u8add = wl2866d_data.offset, u8val = 0;
++    buffer = kmalloc(WL2866D_IO_BUFFER_LIMIT, GFP_KERNEL);
++    if (buffer == NULL)
++    {
++        pr_err("wl2866d: malloc failed %d\n", ret);
++        return -ENOMEM;
++    }
++    if (count > WL2866D_IO_REG_LIMIT)
++    {
++        pr_err("wl2866d: read count %d > %d\n", count, WL2866D_IO_REG_LIMIT);
++        return -ERANGE;
++    }
++
++    pr_debug("wl2866d: read %d registers from %02X to %02X.\n",
++        count, u8add, (u8add + count - 1));
++    for (i = 0; i < count; i++, u8add++)
++    {
++        ret = wl2866d_read_reg(u8add, &u8val);
++        if (ret < 0)
++        {
++            pr_err("wl2866d: read %X failed %d\n", u8add, ret);
++            kfree(buffer);
++            return ret;
++        }
++        buffer[num++] = GetHexCh(u8add, 4);
++        buffer[num++] = GetHexCh(u8add, 0);
++        buffer[num++] = ' ';
++        buffer[num++] = GetHexCh(u8val, 4);
++        buffer[num++] = GetHexCh(u8val, 0);
++        buffer[num++] = ' ';
++        pr_debug("wl2866d: read REG[%02X %02X]\n", u8add, u8val);
++    }
++
++    if(copy_to_user(buf, buffer, num))
++		pr_err("wl2866d: %s copy_to_user failed\n", __func__);
++
++    kfree(buffer);
++    return count;
++}
++
++/*!
++ * wl2866d GetHex function
++ *
++ * @param ch char
++ * @return hex value
++ */
++static u8 GetHex(
++    char ch)
++{
++    u8 value = 0;
++    if(ch >= 'a')
++    {
++        value = ch - 'a' + 10;
++    }
++    else if (ch >= 'A')
++    {
++        value = ch - 'A' + 10;
++    }
++    else if (ch >= '0')
++    {
++        value = ch - '0';
++    }
++    return value;
++}
++
++/*!
++ * wl2866d write function
++ *
++ * @param file struct file *
++ * @param buf char __user *
++ * @param count size_t
++ * @param offset loff_t *
++ * @return  write count
++ */
++static ssize_t wl2866d_write(
++    struct file *file,
++    const char __user *buf,
++    size_t count,
++    loff_t *offset)
++{
++    int ret = 0, i = 0;
++    char *buffer = NULL;
++    if (count > WL2866D_IO_BUFFER_LIMIT)
++    {
++        pr_err("wl2866d: write size %d > %d\n", count, WL2866D_IO_BUFFER_LIMIT);
++        return -ERANGE;
++    }
++    buffer = memdup_user(buf, count);
++    if (IS_ERR(buffer))
++    {
++        pr_err("wl2866d: can't get user data\n");
++        return PTR_ERR(buffer);
++    }
++    pr_debug("wl2866d: write %d bytes.\n", count);
++    for (i = 0; i < count; i += 6)
++    {
++        u8 u8add = (GetHex(buffer[i + 0]) << 4) | GetHex(buffer[i + 1]);
++        u8 u8val = (GetHex(buffer[i + 3]) << 4) | GetHex(buffer[i + 4]);
++        ret = wl2866d_write_reg(u8add, u8val);
++        if (ret < 0 )
++        {
++            pr_err("wl2866d: write failed %d\n", ret);
++            kfree(buffer);
++            return -ENODEV;
++        }
++        pr_debug("wl2866d: write REG[%02X %02X]\n", u8add, u8val);
++    }
++    kfree(buffer);
++    return count;
++}
++
++/*!
++ * wl2866d seek function
++ *
++ * @param file struct file *
++ * @param offset loff_t
++ * @param whence int
++ * @return file pos
++ */
++loff_t wl2866d_llseek(
++    struct file *file,
++    loff_t offset,
++    int whence)
++{
++	switch (whence) {
++	case SEEK_CUR:
++		wl2866d_data.offset += offset;
++        break;
++	default:
++        wl2866d_data.offset = 0;
++		break;
++	}
++    pr_debug("wl2866d: update read pos to %02X\n", wl2866d_data.offset);
++	return file->f_pos;;
++}
++
++/*!
++ * wl2866d open function
++ *
++ * @param inode struct inode *
++ * @param file struct file *
++ * @return Error code indicating success or failure
++ */
++static int wl2866d_open(
++    struct inode *inode,
++    struct file *file)
++{
++	if (!wl2866d_data.on)
++    {
++        pr_err("wl2866d: open failed.\n");
++        return -ENODEV;
++    }
++    wl2866d_data.offset = 0;
++	return 0;
++}
++
++/*!
++ * file_operations struct
++ */
++static const struct file_operations wl2866d_fops =
++{
++    .owner   = THIS_MODULE,
++	.open    = wl2866d_open,
++	.llseek  = wl2866d_llseek,
++    .read    = wl2866d_read,
++    .write   = wl2866d_write,
++};
++
++/*!
++ * miscdevice struct
++ */
++static struct miscdevice wl2866d_miscdev =
++{
++    .minor    = WL2866D_MISC_MAJOR,
++    .name    = "wl2866d",
++    .fops    = &wl2866d_fops,
++};
++
++/*!
++ * wl2866d I2C probe function
++ *
++ * @param client struct i2c_client *
++ * @param id struct i2c_device_id *
++ * @return  Error code indicating success or failure
++ */
++static int wl2866d_probe(struct i2c_client *client)
++{
++    int ret = 0;
++    memset(&wl2866d_data, 0, sizeof(struct wl2866d_data_t));
++    wl2866d_data.i2c_client = client;
++
++    ret = wl2866d_power_on(&client->dev);
++    if(ret)
++    {
++        pr_err("wl2866d_power_on failed %d\n", ret);
++        return ret;
++    }
++
++    ret = wl2866d_init_register();
++    if(ret) {
++		pr_err("wl2866d_init_register failed\n");
++		return ret;
++	}
++
++    ret = wl2866d_match_id(&client->dev);
++    if(ret)
++    {
++        pr_err("wl2866d_match_id failed %d\n", ret);
++        return ret;
++    }
++
++    ret = cam_wl2866_init_module_dev(&client->dev);
++    if (ret)
++    {
++        pr_err("cam_wl2866_init_module_dev failed %d\n", ret);
++        return -ENODEV;
++    }
++
++    ret = misc_register(&wl2866d_miscdev);
++    if (ret < 0)
++    {
++        pr_err("failed to register wl2866d device\n");
++        return ret;
++    }
++    wl2866d_data.on = true;
++    wl2866d_camera_power_control(OUT_DVDD1, 0);
++    wl2866d_camera_power_control(OUT_DVDD2, 0);
++    wl2866d_camera_power_control(OUT_AVDD1, 0);
++    wl2866d_camera_power_control(OUT_AVDD2, 0);
++
++	pr_info("wl2866d_probe successed!\n");
++    return 0;
++}
++
++/*!
++ * wl2866d I2C remove function
++ *
++ * @param client struct i2c_client *
++ * @return  Error code indicating success or failure
++ */
++static void wl2866d_remove(
++    struct i2c_client *client)
++{
++    misc_deregister(&wl2866d_miscdev);
++    wl2866d_data.on = false;
++    pr_info("deregister wl2866d device ok\n");
++}
++
++/*!
++ * i2c_device_id struct
++ */
++static const struct i2c_device_id wl2866d_id[] =
++{
++    {"ovti,wl2866d-i2c", 0},
++    {},
++};
++
++MODULE_DEVICE_TABLE(i2c, wl2866d_id);
++
++#ifdef CONFIG_OF
++static const struct of_device_id wl2866d_i2c_of_match_table[] = {
++		{ .compatible = "ovti,wl2866d-i2c" },
++		{},
++};
++MODULE_DEVICE_TABLE(of, wl2866d_i2c_of_match_table);
++#endif
++
++/*!
++ * i2c_driver struct
++ */
++static struct i2c_driver wl2866d_i2c_driver =
++{
++    .driver =
++        {
++          .owner = THIS_MODULE,
++          .name  = "ovti,wl2866d-i2c",
++	    .of_match_table = of_match_ptr(wl2866d_i2c_of_match_table),
++        .probe_type = PROBE_FORCE_SYNCHRONOUS,
++        },
++    .probe  = wl2866d_probe,
++    .remove = wl2866d_remove,
++    .id_table = wl2866d_id,
++};
++
++/*!
++ * wl2866d init function
++ *
++ * @return  Error code indicating success or failure
++ */
++int cam_wl2866_init_module(void)
++{
++    u8 ret = 0;
++    int num_retry = 3;
++
++    ret = i2c_add_driver(&wl2866d_i2c_driver);
++    if (ret != 0)
++    {
++        pr_err("%s: add wl2866d driver failed, error=%d\n",
++            __func__, ret);
++        return ret;
++    }
++    do{
++        i2c_del_driver(&wl2866d_i2c_driver);
++        ret = i2c_add_driver(&wl2866d_i2c_driver);
++        if (ret != 0){
++        pr_err("%s: add wl2866d driver failed, error=%d\n",
++            __func__, ret);
++        return ret;
++        }
++        pr_info("wl2866d driver retry num:%d\n", num_retry);
++        num_retry--;
++    }while ((!wl2866d_data.on)&&(num_retry > 0));
++
++    pr_info("%s: add wl2866d driver success\n", __func__);
++    return ret;
++}
++
++/*!
++ * WL2866D cleanup function
++ */
++void cam_wl2866_exit_module(void)
++{
++    i2c_del_driver(&wl2866d_i2c_driver);
++    pr_info("%s: delete wl2866d driver success\n", __func__);
++}
++
++MODULE_DESCRIPTION("WL2866D Power IC Driver");
++MODULE_LICENSE("GPL");
++MODULE_VERSION("1.0");
+diff --git a/tree/drivers/wl2866d/wl2866d.h b/tree/drivers/wl2866d/wl2866d.h
+new file mode 100644
+index 0000000..b2d8aac
+--- /dev/null
++++ b/tree/drivers/wl2866d/wl2866d.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright (C) 2022 XiaoMi, Inc.
++ */
++#ifndef __WL2866D_H
++#define __WL2866D_H
++
++enum {
++	OUT_DVDD1,
++	OUT_DVDD2,
++	OUT_AVDD1,
++	OUT_AVDD2,
++	VOL_ENABLE,
++	VOL_DISABLE,
++	DISCHARGE_ENABLE,
++	DISCHARGE_DISABLE,
++};
++
++/* wl2866 init module */
++int cam_wl2866_init_module(void);
++
++/* wl2866 exit module */
++void cam_wl2866_exit_module(void);
++
++int wl2866d_camera_power_control(unsigned int out_iotype, int is_power_on);
++#endif /* __WL2866D_H */
+diff --git a/tree/include/uapi/camera/media/cam_defs.h b/tree/include/uapi/camera/media/cam_defs.h
+index 25173fd..c62175d 100755
+--- a/tree/include/uapi/camera/media/cam_defs.h
++++ b/tree/include/uapi/camera/media/cam_defs.h
+@@ -60,9 +60,7 @@
+ #define CAM_MAX_ACQ_RES    5
+ #define CAM_MAX_HW_SPLIT   3
+ 
+-#ifndef OPLUS_FEATURE_CAMERA_COMMON
+-#define OPLUS_FEATURE_CAMERA_COMMON
+-#endif
++/* OPLUS_FEATURE_CAMERA_COMMON disabled for tapas */
+ 
+ /**
+  * enum flush_type_t - Identifies the various flush types
+diff --git a/tree/oplus/drivers/cam_sensor_module/cam_flash/oplus_cam_flash_aw3641e.c b/tree/oplus/drivers/cam_sensor_module/cam_flash/oplus_cam_flash_aw3641e.c
+index 5c31b64..15e1a9c 100755
+--- a/tree/oplus/drivers/cam_sensor_module/cam_flash/oplus_cam_flash_aw3641e.c
++++ b/tree/oplus/drivers/cam_sensor_module/cam_flash/oplus_cam_flash_aw3641e.c
+@@ -162,7 +162,7 @@ void cam_flash_timer_exit()
+ 		CAM_ERR(CAM_FLASH, "flash_aw3641e_timer is null");
+ 		return;
+ 	} else {
+-		del_timer_sync(&flash_aw3641e_timer->flash_timer);
++		timer_delete_sync(&flash_aw3641e_timer->flash_timer);
+ 		kfree(flash_aw3641e_timer);
+ 		flash_aw3641e_timer = NULL;
+ 		CAM_DBG(CAM_FLASH, "flash_aw3641e_timer free successful");

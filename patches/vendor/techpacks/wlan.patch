@@ -1,0 +1,3668 @@
+From 20a2194ca684fed5916eb4ac1633737b4b5f2d90 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 00:33:22 +0300
+Subject: techpacks: harden the wlan diag logging
+
+The dbglog path treated an oversized payload as a driver failure: it warned
+and returned -ENODEV, although the length comes from a userspace logger and
+says nothing about the device. Return -EMSGSIZE with a rate-limited message
+so a long log record cannot take the driver down or fill the kernel log.
+
+Declare the trailing payload arrays as flexible arrays as well, so the
+fortified memcpy paths see the real size of the buffer they are handed.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+Ported to 7.3: 7.3 split the hex helpers into <linux/hex.h>, dropped in_irq()
+(now in_hardirq()), makes kernel_connect() take struct sockaddr_unsized,
+replaced thermal_of_cooling_device_register() with the child-device variant,
+reworked the AES key API (aes_enckey/aes_prepareenckey), and stopped mapping
+EXTRA_CFLAGS to ccflags-y in kbuild.
+
+---
+ tree/platform/cnss2/bus.c                     |   2 +-
+ tree/platform/cnss2/debug.c                   |   2 +-
+ tree/platform/cnss2/genl.c                    |   4 +-
+ tree/platform/cnss2/main.c                    |  20 +-
+ tree/platform/cnss2/pci.c                     |  30 +--
+ tree/platform/cnss2/power.c                   |   2 +-
+ tree/platform/cnss2/qmi.c                     |  28 ++-
+ tree/platform/icnss2/genl.c                   |   4 +-
+ tree/platform/icnss2/main.c                   |  35 +--
+ tree/platform/icnss2/qmi.c                    |  18 +-
+ tree/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c   |   1 +
+ tree/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c   | 153 ++++++++++++
+ tree/qca-wifi-host-cmn/hif/src/ce/ce_main.c   |  27 ++-
+ tree/qca-wifi-host-cmn/hif/src/hif_napi.c     |   1 +
+ .../os_if/linux/mlme/src/osif_cm_req.c        |   2 +-
+ .../os_if/linux/wlan_cfg80211.h               |   4 +-
+ .../os_if/linux/wlan_osif_features.h          |   1 +
+ tree/qca-wifi-host-cmn/qdf/inc/osdep.h        |   2 +-
+ .../qdf/linux/src/i_qdf_hrtimer.h             |   6 +-
+ .../qdf/linux/src/i_qdf_net_if.h              |  22 +-
+ .../qdf/linux/src/i_qdf_str.h                 |   2 +-
+ .../qdf/linux/src/i_qdf_timer.h               |  10 +-
+ .../qdf/linux/src/i_qdf_types.h               |   2 +-
+ .../qdf/linux/src/qdf_mc_timer.c              |   8 +-
+ .../qdf/linux/src/qdf_nbuf.c                  |   1 +
+ .../umac/wifi_pos/src/wifi_pos_main.c         |   2 +-
+ .../utils/fwlog/dbglog_host.c                 |  31 ++-
+ .../utils/host_diag_log/src/host_diag_log.c   |   2 +-
+ .../qca-wifi-host-cmn/utils/pktlog/linux_ac.c | 126 +++++-----
+ tree/qca-wifi-host-cmn/wmi/src/wmi_unified.c  |   3 +
+ .../components/ipa/core/src/wlan_ipa_core.c   |   6 +-
+ tree/qcacld-3.0/core/dp/txrx/ol_txrx_ipa.c    |   6 +-
+ tree/qcacld-3.0/core/dp/txrx3.0/dp_txrx.h     |   9 +-
+ tree/qcacld-3.0/core/hdd/inc/wlan_hdd_misc.h  |   4 -
+ .../core/hdd/src/wlan_hdd_cfg80211.c          | 218 ++++++++++++++++--
+ .../core/hdd/src/wlan_hdd_cm_connect.c        |   4 +-
+ .../core/hdd/src/wlan_hdd_debugfs_csr.c       |   4 +-
+ .../core/hdd/src/wlan_hdd_debugfs_offload.c   |   4 +-
+ .../core/hdd/src/wlan_hdd_hostapd.c           |   6 +-
+ tree/qcacld-3.0/core/hdd/src/wlan_hdd_lpass.c |   8 +-
+ tree/qcacld-3.0/core/hdd/src/wlan_hdd_main.c  |  12 +-
+ .../core/hdd/src/wlan_hdd_oemdata.c           |   2 +-
+ tree/qcacld-3.0/core/hdd/src/wlan_hdd_sysfs.c |   2 +-
+ tree/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c |   6 +-
+ tree/qcacld-3.0/core/hdd/src/wlan_hdd_wext.c  |   4 +-
+ tree/qcacld-3.0/core/hdd/src/wlan_hdd_wmm.c   |   6 +-
+ .../sys/legacy/src/platform/src/sys_wrapper.c |   4 +-
+ tree/qcacld-3.0/core/pld/src/pld_common.c     |  14 +-
+ tree/qcacld-3.0/core/pld/src/pld_ipci.c       |   4 +-
+ tree/qcacld-3.0/core/pld/src/pld_pcie.c       |   4 +-
+ .../qcacld-3.0/core/pld/src/pld_pcie_fw_sim.c |   2 +-
+ tree/qcacld-3.0/core/pld/src/pld_snoc.c       |   2 +-
+ tree/qcacld-3.0/uapi/linux/dbglog_common.h    |   4 +-
+ tree/utils/sigma-dut/ap.c                     |  30 +--
+ tree/utils/sigma-dut/basic.c                  |   4 +-
+ tree/utils/sigma-dut/dev.c                    |  28 +--
+ tree/utils/sigma-dut/dhcp.c                   |   8 +-
+ tree/utils/sigma-dut/dpp.c                    |  10 +-
+ tree/utils/sigma-dut/e_loop.c                 |   2 +-
+ tree/utils/sigma-dut/ftm.c                    |   2 +-
+ tree/utils/sigma-dut/miracast.c               |  34 +--
+ tree/utils/sigma-dut/miracast.h               |   2 +-
+ tree/utils/sigma-dut/nan.c                    |  24 +-
+ tree/utils/sigma-dut/p2p.c                    |  16 +-
+ tree/utils/sigma-dut/sigma_dut.c              |   2 +-
+ tree/utils/sigma-dut/sigma_dut.h              |   4 +-
+ tree/utils/sigma-dut/sta.c                    |  50 ++--
+ tree/utils/sigma-dut/traffic.c                |   4 +-
+ tree/utils/sigma-dut/traffic_agent.c          |  12 +-
+ tree/utils/sigma-dut/uapsd_stream.c           |   4 +-
+ tree/utils/sigma-dut/utils.c                  |   4 +-
+ tree/utils/sigma-dut/wlantest.c               |   2 +-
+ tree/utils/sigma-dut/wpa_ctrl.c               |   2 +-
+ tree/utils/sigma-dut/wpa_helpers.c            |   4 +-
+ 74 files changed, 758 insertions(+), 376 deletions(-)
+
+diff --git a/tree/platform/cnss2/bus.c b/tree/platform/cnss2/bus.c
+index b263bed..4e82715 100644
+--- a/tree/platform/cnss2/bus.c
++++ b/tree/platform/cnss2/bus.c
+@@ -324,7 +324,7 @@ int cnss_bus_qmi_send_put(struct cnss_plat_data *plat_priv)
+ void cnss_bus_fw_boot_timeout_hdlr(struct timer_list *t)
+ {
+ 	struct cnss_plat_data *plat_priv =
+-		from_timer(plat_priv, t, fw_boot_timer);
++		timer_container_of(plat_priv, t, fw_boot_timer);
+ 
+ 	if (!plat_priv)
+ 		return;
+diff --git a/tree/platform/cnss2/debug.c b/tree/platform/cnss2/debug.c
+index ef60acc..608839e 100644
+--- a/tree/platform/cnss2/debug.c
++++ b/tree/platform/cnss2/debug.c
+@@ -13,7 +13,7 @@
+ 
+ #define MMIO_REG_ACCESS_MEM_TYPE		0xFF
+ #define MMIO_REG_RAW_ACCESS_MEM_TYPE		0xFE
+-#define DEFAULT_KERNEL_LOG_LEVEL		INFO_LOG
++#define DEFAULT_KERNEL_LOG_LEVEL		DEBUG_LOG	/* tapas: test boots */
+ #define DEFAULT_IPC_LOG_LEVEL			DEBUG_LOG
+ 
+ enum log_level cnss_kernel_log_level = DEFAULT_KERNEL_LOG_LEVEL;
+diff --git a/tree/platform/cnss2/debug.h b/tree/platform/cnss2/debug.h
+index 00baa54..20b5be3 100644
+--- a/tree/platform/cnss2/debug.h
++++ b/tree/platform/cnss2/debug.h
+@@ -47,7 +47,7 @@ extern enum log_level cnss_ipc_log_level;
+ 		 cnss_debug_ipc_log_print((void *)NULL, _x)
+ #endif
+ 
+-#define proc_name (in_irq() ? "irq" : \
++#define proc_name (in_hardirq() ? "irq" : \
+ 		   (in_softirq() ? "soft_irq" : current->comm))
+ 
+ #define cnss_pr_err(_fmt, ...) \
+diff --git a/tree/platform/cnss2/genl.c b/tree/platform/cnss2/genl.c
+index bb4369a..183a06c 100644
+--- a/tree/platform/cnss2/genl.c
++++ b/tree/platform/cnss2/genl.c
+@@ -99,9 +99,9 @@ static int cnss_genl_send_data(u8 type, char *file_name, u32 total_size,
+ 			type, file_name, total_size, seg_id, end, data_len);
+ 
+ 	if (!file_name)
+-		strlcpy(filename, "default", sizeof(filename));
++		strscpy(filename, "default", sizeof(filename));
+ 	else
+-		strlcpy(filename, file_name, sizeof(filename));
++		strscpy(filename, file_name, sizeof(filename));
+ 
+ 	skb = genlmsg_new(NLMSG_HDRLEN +
+ 			  nla_total_size(sizeof(type)) +
+diff --git a/tree/platform/cnss2/main.c b/tree/platform/cnss2/main.c
+index 6bd13d2..5ccef1c 100644
+--- a/tree/platform/cnss2/main.c
++++ b/tree/platform/cnss2/main.c
+@@ -562,7 +562,7 @@ size_t cnss_get_platform_name(struct cnss_plat_data *plat_priv,
+ 
+ 			model = of_get_property(root, "model", NULL);
+ 			if (model) {
+-				model_len = strlcpy(buf, model, buf_len);
++				model_len = strscpy(buf, model, buf_len);
+ 				cnss_pr_dbg("Platform name: %s (%zu)\n",
+ 					    buf, model_len);
+ 
+@@ -1236,7 +1236,7 @@ static int cnss_fw_ready_hdlr(struct cnss_plat_data *plat_priv)
+ 	}
+ 
+ 	cnss_pr_dbg("Processing FW Init Done..\n");
+-	del_timer(&plat_priv->fw_boot_timer);
++	timer_delete(&plat_priv->fw_boot_timer);
+ 	set_bit(CNSS_FW_READY, &plat_priv->driver_state);
+ 	clear_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state);
+ 
+@@ -1584,7 +1584,7 @@ int cnss_idle_restart(struct device *dev)
+ 
+ 	if (test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+ 		cnss_pr_dbg("Reboot or shutdown is in progress, ignore idle restart\n");
+-		del_timer(&plat_priv->fw_boot_timer);
++		timer_delete(&plat_priv->fw_boot_timer);
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
+@@ -3626,7 +3626,7 @@ static int cnss_init_dump_entry(struct cnss_plat_data *plat_priv)
+ 	ramdump_info->dump_data.len = ramdump_info->ramdump_size;
+ 	ramdump_info->dump_data.version = CNSS_DUMP_FORMAT_VER;
+ 	ramdump_info->dump_data.magic = CNSS_DUMP_MAGIC_VER_V2;
+-	strlcpy(ramdump_info->dump_data.name, CNSS_DUMP_NAME,
++	strscpy(ramdump_info->dump_data.name, CNSS_DUMP_NAME,
+ 		sizeof(ramdump_info->dump_data.name));
+ 	dump_entry.id = MSM_DUMP_DATA_CNSS_WLAN;
+ 	dump_entry.addr = virt_to_phys(&ramdump_info->dump_data);
+@@ -3761,7 +3761,7 @@ static int cnss_register_ramdump_v2(struct cnss_plat_data *plat_priv)
+ 	dump_data->version = CNSS_DUMP_FORMAT_VER_V2;
+ 	dump_data->magic = CNSS_DUMP_MAGIC_VER_V2;
+ 	dump_data->seg_version = CNSS_DUMP_SEG_VER;
+-	strlcpy(dump_data->name, CNSS_DUMP_NAME,
++	strscpy(dump_data->name, CNSS_DUMP_NAME,
+ 		sizeof(dump_data->name));
+ 	dump_entry.id = MSM_DUMP_DATA_CNSS_WLAN;
+ 	dump_entry.addr = virt_to_phys(dump_data);
+@@ -3871,7 +3871,7 @@ int cnss_register_ramdump(struct cnss_plat_data *plat_priv)
+ 	dump_data->version = CNSS_DUMP_FORMAT_VER_V2;
+ 	dump_data->magic = CNSS_DUMP_MAGIC_VER_V2;
+ 	dump_data->seg_version = CNSS_DUMP_SEG_VER;
+-	strlcpy(dump_data->name, CNSS_DUMP_NAME,
++	strscpy(dump_data->name, CNSS_DUMP_NAME,
+ 		sizeof(dump_data->name));
+ 
+ 	info_v2->ramdump_dev = dev;
+@@ -4443,7 +4443,7 @@ static ssize_t shutdown_store(struct device *dev,
+ 	if (plat_priv) {
+ 		set_bit(CNSS_IN_REBOOT, &plat_priv->driver_state);
+ 		cnss_bus_update_status(plat_priv, CNSS_SYS_REBOOT);
+-		del_timer(&plat_priv->fw_boot_timer);
++		timer_delete(&plat_priv->fw_boot_timer);
+ 		complete_all(&plat_priv->power_up_complete);
+ 		complete_all(&plat_priv->cal_complete);
+ 		cnss_pr_dbg("Shutdown notification handled\n");
+@@ -4765,7 +4765,7 @@ static int cnss_reboot_notifier(struct notifier_block *nb,
+ 
+ 	set_bit(CNSS_IN_REBOOT, &plat_priv->driver_state);
+ 	cnss_bus_update_status(plat_priv, CNSS_SYS_REBOOT);
+-	del_timer(&plat_priv->fw_boot_timer);
++	timer_delete(&plat_priv->fw_boot_timer);
+ 	complete_all(&plat_priv->power_up_complete);
+ 	complete_all(&plat_priv->cal_complete);
+ 	cnss_pr_dbg("Reboot is in progress with action %d\n", action);
+@@ -4992,7 +4992,7 @@ static void cnss_misc_deinit(struct cnss_plat_data *plat_priv)
+ 	complete_all(&plat_priv->daemon_connected);
+ 	device_init_wakeup(&plat_priv->plat_dev->dev, false);
+ 	unregister_reboot_notifier(&plat_priv->reboot_nb);
+-	del_timer(&plat_priv->fw_boot_timer);
++	timer_delete(&plat_priv->fw_boot_timer);
+ 	wakeup_source_unregister(plat_priv->recovery_ws);
+ 	cnss_deinit_sol_gpio(plat_priv);
+ 	cnss_sram_dump_deinit(plat_priv);
+@@ -5483,7 +5483,7 @@ static int cnss_probe(struct platform_device *plat_dev)
+ 	if (ret)
+ 		goto out;
+ 
+-	of_id = of_match_device(cnss_of_match_table, &plat_dev->dev);
++	of_id = of_match_node(cnss_of_match_table, (plat_dev)->dev.of_node);
+ 	if (!of_id || !of_id->data) {
+ 		cnss_pr_err("Failed to find of match device!\n");
+ 		ret = -ENODEV;
+diff --git a/tree/platform/cnss2/pci.c b/tree/platform/cnss2/pci.c
+index 7480cfc..2c5cc61 100644
+--- a/tree/platform/cnss2/pci.c
++++ b/tree/platform/cnss2/pci.c
+@@ -1846,7 +1846,7 @@ int cnss_pci_shutdown_cleanup(struct cnss_pci_data *pci_priv)
+ 		return -ENODEV;
+ 	}
+ 
+-	ret = del_timer(&pci_priv->dev_rddm_timer);
++	ret = timer_delete(&pci_priv->dev_rddm_timer);
+ 	cnss_pr_dbg("%s RDDM timer deleted", ret ? "Active" : "Inactive");
+ 	return ret;
+ }
+@@ -2590,7 +2590,7 @@ retry:
+ 	mod_timer(&pci_priv->boot_debug_timer,
+ 		  jiffies + msecs_to_jiffies(BOOT_DEBUG_TIMEOUT_MS));
+ 	ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_POWER_ON);
+-	del_timer_sync(&pci_priv->boot_debug_timer);
++	timer_delete_sync(&pci_priv->boot_debug_timer);
+ 	if (ret == 0)
+ 		cnss_wlan_adsp_pc_enable(pci_priv, false);
+ 
+@@ -3470,7 +3470,7 @@ static int cnss_qca6290_shutdown(struct cnss_pci_data *pci_priv)
+ 	     test_bit(CNSS_DRIVER_IDLE_SHUTDOWN, &plat_priv->driver_state) ||
+ 	     test_bit(CNSS_IN_COLD_BOOT_CAL, &plat_priv->driver_state)) &&
+ 	    test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state)) {
+-		del_timer(&pci_priv->dev_rddm_timer);
++		timer_delete(&pci_priv->dev_rddm_timer);
+ 		cnss_pci_collect_dump_info(pci_priv, false);
+ 
+ 		if (!plat_priv->recovery_enabled)
+@@ -3716,7 +3716,7 @@ static void cnss_wlan_reg_driver_work(struct work_struct *work)
+ 			return;
+ 		}
+ 
+-		del_timer(&plat_priv->fw_boot_timer);
++		timer_delete(&plat_priv->fw_boot_timer);
+ 		if (test_bit(CNSS_IN_COLD_BOOT_CAL, &plat_priv->driver_state) &&
+ 		    !test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+ 			cnss_pr_err("Timeout waiting for calibration to complete\n");
+@@ -5483,7 +5483,7 @@ int cnss_get_soc_info(struct device *dev, struct cnss_soc_info *info)
+ 	info->board_id = plat_priv->board_info.board_id;
+ 	info->soc_id = plat_priv->soc_info.soc_id;
+ 	info->fw_version = plat_priv->fw_version_info.fw_version;
+-	strlcpy(info->fw_build_timestamp,
++	strscpy(info->fw_build_timestamp,
+ 		plat_priv->fw_version_info.fw_build_timestamp,
+ 		sizeof(info->fw_build_timestamp));
+ 	memcpy(&info->device_version, &plat_priv->device_version,
+@@ -6038,7 +6038,7 @@ int cnss_pci_recover_link_down(struct cnss_pci_data *pci_priv)
+ 	ret = cnss_resume_pci_link(pci_priv);
+ 	if (ret) {
+ 		cnss_pr_err("Failed to resume PCI link, err = %d\n", ret);
+-		del_timer(&pci_priv->dev_rddm_timer);
++		timer_delete(&pci_priv->dev_rddm_timer);
+ 		return ret;
+ 	}
+ 
+@@ -6050,7 +6050,7 @@ retry:
+ 	msleep(RDDM_LINK_RECOVERY_RETRY_DELAY_MS);
+ 	mhi_ee = mhi_get_exec_env(pci_priv->mhi_ctrl);
+ 	if (mhi_ee == MHI_EE_RDDM) {
+-		del_timer(&pci_priv->dev_rddm_timer);
++		timer_delete(&pci_priv->dev_rddm_timer);
+ 		cnss_pr_info("Device in RDDM after link recovery, try to collect dump\n");
+ 		cnss_schedule_recovery(&pci_priv->pci_dev->dev,
+ 				       CNSS_REASON_RDDM);
+@@ -6702,7 +6702,7 @@ static char *cnss_mhi_notify_status_to_str(enum mhi_callback status)
+ static void cnss_dev_rddm_timeout_hdlr(struct timer_list *t)
+ {
+ 	struct cnss_pci_data *pci_priv =
+-		from_timer(pci_priv, t, dev_rddm_timer);
++		timer_container_of(pci_priv, t, dev_rddm_timer);
+ 	enum mhi_ee_type mhi_ee;
+ 
+ 	if (!pci_priv)
+@@ -6732,7 +6732,7 @@ static void cnss_dev_rddm_timeout_hdlr(struct timer_list *t)
+ static void cnss_boot_debug_timeout_hdlr(struct timer_list *t)
+ {
+ 	struct cnss_pci_data *pci_priv =
+-		from_timer(pci_priv, t, boot_debug_timer);
++		timer_container_of(pci_priv, t, boot_debug_timer);
+ 
+ 	if (!pci_priv)
+ 		return;
+@@ -6766,7 +6766,7 @@ static int cnss_pci_handle_mhi_sys_err(struct cnss_pci_data *pci_priv)
+ 
+ 	cnss_ignore_qmi_failure(true);
+ 	set_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state);
+-	del_timer(&plat_priv->fw_boot_timer);
++	timer_delete(&plat_priv->fw_boot_timer);
+ 	reinit_completion(&pci_priv->wake_event_complete);
+ 	mod_timer(&pci_priv->dev_rddm_timer,
+ 		  jiffies + msecs_to_jiffies(DEV_RDDM_TIMEOUT));
+@@ -6805,7 +6805,7 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
+ 	case MHI_CB_FATAL_ERROR:
+ 		cnss_ignore_qmi_failure(true);
+ 		set_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state);
+-		del_timer(&plat_priv->fw_boot_timer);
++		timer_delete(&plat_priv->fw_boot_timer);
+ 		cnss_pci_update_status(pci_priv, CNSS_FW_DOWN);
+ 		cnss_reason = CNSS_REASON_DEFAULT;
+ 		break;
+@@ -6815,8 +6815,8 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
+ 	case MHI_CB_EE_RDDM:
+ 		cnss_ignore_qmi_failure(true);
+ 		set_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state);
+-		del_timer(&plat_priv->fw_boot_timer);
+-		del_timer(&pci_priv->dev_rddm_timer);
++		timer_delete(&plat_priv->fw_boot_timer);
++		timer_delete(&pci_priv->dev_rddm_timer);
+ 		cnss_pci_update_status(pci_priv, CNSS_FW_DOWN);
+ 		cnss_reason = CNSS_REASON_RDDM;
+ 		break;
+@@ -7701,8 +7701,8 @@ static void cnss_pci_remove(struct pci_dev *pci_dev)
+ 	case MANGO_DEVICE_ID:
+ 	case PEACH_DEVICE_ID:
+ 		cnss_pci_wake_gpio_deinit(pci_priv);
+-		del_timer(&pci_priv->boot_debug_timer);
+-		del_timer(&pci_priv->dev_rddm_timer);
++		timer_delete(&pci_priv->boot_debug_timer);
++		timer_delete(&pci_priv->dev_rddm_timer);
+ 		break;
+ 	default:
+ 		break;
+diff --git a/tree/platform/cnss2/power.c b/tree/platform/cnss2/power.c
+index f35eb9f..7e3a567 100644
+--- a/tree/platform/cnss2/power.c
++++ b/tree/platform/cnss2/power.c
+@@ -1718,7 +1718,7 @@ int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
+ 			u32 wake_volt = 0, sleep_volt = 0;
+ 
+ 			if (plat_vreg_param[j].vreg[0] == '\0')
+-				strlcpy(plat_vreg_param[j].vreg, vreg,
++				strscpy(plat_vreg_param[j].vreg, vreg,
+ 					sizeof(plat_vreg_param[j].vreg));
+ 			else if (!strnstr(plat_vreg_param[j].vreg, vreg,
+ 					  strlen(plat_vreg_param[j].vreg)))
+diff --git a/tree/platform/cnss2/qmi.c b/tree/platform/cnss2/qmi.c
+index 1a43ea7..c96d16c 100644
+--- a/tree/platform/cnss2/qmi.c
++++ b/tree/platform/cnss2/qmi.c
+@@ -26,6 +26,18 @@
+ #define BIN_BDF_FILE_NAME_GF_PREFIX	"bdwlang.b"
+ #define REGDB_FILE_NAME			"regdb.bin"
+ #define HDS_FILE_NAME			"hds.bin"
++
++/* tapas: the 13 Pro's own board and regulatory files, as its 5.15 cnss2 (Xiaomi's: it picks them
++ * with hwid's get_hw_version_platform()) asks for them -- kiwi/bd_m2.elf and kiwi/regdb_xiaomi.bin
++ * (5.15 dmesg). firmware_mnt also carries Qualcomm's reference bdwlan.elf / regdb.bin, which differ
++ * (sha256). A global unit would boot with cnss2.bdf_name=bd_m2gl.elf.
++ */
++static char *tapas_bdf_name = "bd_m2.elf";
++module_param_named(bdf_name, tapas_bdf_name, charp, 0644);
++MODULE_PARM_DESC(bdf_name, "tapas: board data file in the chip's firmware directory");
++static char *tapas_regdb_name = "regdb_xiaomi.bin";
++module_param_named(regdb_name, tapas_regdb_name, charp, 0644);
++MODULE_PARM_DESC(regdb_name, "tapas: regulatory database file in the chip's firmware directory");
+ #define CHIP_ID_GF_MASK			0x10
+ 
+ #define QDSS_TRACE_CONFIG_FILE		"qdss_trace_config"
+@@ -573,13 +585,13 @@ int cnss_wlfw_tgt_cap_send_sync(struct cnss_plat_data *plat_priv)
+ 			resp->fw_version_info.fw_version;
+ 		fw_build_timestamp = resp->fw_version_info.fw_build_timestamp;
+ 		fw_build_timestamp[QMI_WLFW_MAX_TIMESTAMP_LEN] = '\0';
+-		strlcpy(plat_priv->fw_version_info.fw_build_timestamp,
++		strscpy(plat_priv->fw_version_info.fw_build_timestamp,
+ 			resp->fw_version_info.fw_build_timestamp,
+ 			QMI_WLFW_MAX_TIMESTAMP_LEN + 1);
+ 	}
+ 	if (resp->fw_build_id_valid) {
+ 		resp->fw_build_id[QMI_WLFW_MAX_BUILD_ID_LEN] = '\0';
+-		strlcpy(plat_priv->fw_build_id, resp->fw_build_id,
++		strscpy(plat_priv->fw_build_id, resp->fw_build_id,
+ 			QMI_WLFW_MAX_BUILD_ID_LEN + 1);
+ 	}
+ 	/* FW will send aop retention volatage for qca6490 */
+@@ -756,7 +768,7 @@ static int cnss_get_bdf_file_name(struct cnss_plat_data *plat_priv,
+ 		}
+ 		break;
+ 	case CNSS_BDF_REGDB:
+-		snprintf(filename_tmp, filename_len, REGDB_FILE_NAME);
++		snprintf(filename_tmp, filename_len, "%s", tapas_regdb_name);
+ 		break;
+ 	case CNSS_BDF_HDS:
+ 		snprintf(filename_tmp, filename_len, HDS_FILE_NAME);
+@@ -1776,7 +1788,7 @@ int cnss_wlfw_wlan_cfg_send_sync(struct cnss_plat_data *plat_priv,
+ 	}
+ 
+ 	req->host_version_valid = 1;
+-	strlcpy(req->host_version, host_version,
++	strscpy(req->host_version, host_version,
+ 		QMI_WLFW_MAX_STR_LEN_V01 + 1);
+ 
+ 	req->tgt_cfg_valid = 1;
+@@ -3043,22 +3055,22 @@ static void cnss_wlfw_fw_mem_file_save_ind_cb(struct qmi_handle *qmi_wlfw,
+ 	}
+ 
+ 	if (ind_msg->file_name_valid)
+-		strlcpy(event_data->file_name, ind_msg->file_name,
++		strscpy(event_data->file_name, ind_msg->file_name,
+ 			QMI_WLFW_MAX_STR_LEN_V01 + 1);
+ 	if (ind_msg->source == 1) {
+ 		if (!ind_msg->file_name_valid)
+-			strlcpy(event_data->file_name, "qdss_trace_wcss_etb",
++			strscpy(event_data->file_name, "qdss_trace_wcss_etb",
+ 				QMI_WLFW_MAX_STR_LEN_V01 + 1);
+ 		cnss_driver_event_post(plat_priv, CNSS_DRIVER_EVENT_QDSS_TRACE_REQ_DATA,
+ 				       0, event_data);
+ 	} else {
+ 		if (event_data->mem_type == QMI_WLFW_MEM_QDSS_V01) {
+ 			if (!ind_msg->file_name_valid)
+-				strlcpy(event_data->file_name, "qdss_trace_ddr",
++				strscpy(event_data->file_name, "qdss_trace_ddr",
+ 					QMI_WLFW_MAX_STR_LEN_V01 + 1);
+ 		} else {
+ 			if (!ind_msg->file_name_valid)
+-				strlcpy(event_data->file_name, "fw_mem_dump",
++				strscpy(event_data->file_name, "fw_mem_dump",
+ 					QMI_WLFW_MAX_STR_LEN_V01 + 1);
+ 		}
+ 
+@@ -3374,7 +3386,7 @@ static int cnss_wlfw_connect_to_server(struct cnss_plat_data *plat_priv,
+ 	sq.sq_node = event_data->node;
+ 	sq.sq_port = event_data->port;
+ 
+-	ret = kernel_connect(qmi_wlfw->sock, (struct sockaddr *)&sq,
++	ret = kernel_connect(qmi_wlfw->sock, (struct sockaddr_unsized *)&sq,
+ 			     sizeof(sq), 0);
+ 	if (ret < 0) {
+ 		cnss_pr_err("Failed to connect to QMI WLFW remote service port\n");
+@@ -3623,7 +3635,7 @@ static int cnss_dms_connect_to_server(struct cnss_plat_data *plat_priv,
+ 	sq.sq_node = node;
+ 	sq.sq_port = port;
+ 
+-	ret = kernel_connect(qmi_dms->sock, (struct sockaddr *)&sq,
++	ret = kernel_connect(qmi_dms->sock, (struct sockaddr_unsized *)&sq,
+ 			     sizeof(sq), 0);
+ 	if (ret < 0) {
+ 		cnss_pr_err("Failed to connect to QMI DMS remote service Node: %d Port: %d\n",
+@@ -3909,7 +3921,7 @@ static int coex_new_server(struct qmi_handle *qmi,
+ 	sq.sq_family = AF_QIPCRTR;
+ 	sq.sq_node = service->node;
+ 	sq.sq_port = service->port;
+-	ret = kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
++	ret = kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
+ 	if (ret < 0) {
+ 		cnss_pr_err("Fail to connect to remote service port\n");
+ 		return ret;
+@@ -4108,7 +4120,7 @@ static int ims_new_server(struct qmi_handle *qmi,
+ 	sq.sq_family = AF_QIPCRTR;
+ 	sq.sq_node = service->node;
+ 	sq.sq_port = service->port;
+-	ret = kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
++	ret = kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
+ 	if (ret < 0) {
+ 		cnss_pr_err("Fail to connect to remote service port\n");
+ 		return ret;
+diff --git a/tree/platform/cnss_utils/cnss_plat_ipc_qmi.c b/tree/platform/cnss_utils/cnss_plat_ipc_qmi.c
+index ffa55db..75665ad 100644
+--- a/tree/platform/cnss_utils/cnss_plat_ipc_qmi.c
++++ b/tree/platform/cnss_utils/cnss_plat_ipc_qmi.c
+@@ -152,7 +152,7 @@ void cnss_plat_ipc_debug_log_print(void *log_ctx, char *process, const char *fn,
+ 		cnss_plat_ipc_debug_log_print((void *)NULL, _x)
+ #endif
+ 
+-#define proc_name (in_irq() ? "irq" : \
++#define proc_name (in_hardirq() ? "irq" : \
+ 		(in_softirq() ? "soft_irq" : current->comm))
+ #define cnss_plat_ipc_err(_fmt, ...) \
+ 		cnss_plat_ipc_log_print(proc_name, __func__, \
+diff --git a/tree/platform/icnss2/genl.c b/tree/platform/icnss2/genl.c
+index 556a298..ac8af44 100644
+--- a/tree/platform/icnss2/genl.c
++++ b/tree/platform/icnss2/genl.c
+@@ -96,9 +96,9 @@ static int icnss_genl_send_data(u8 type, char *file_name, u32 total_size,
+ 		     type, file_name, total_size, seg_id, end, data_len);
+ 
+ 	if (!file_name)
+-		strlcpy(filename, "default", sizeof(filename));
++		strscpy(filename, "default", sizeof(filename));
+ 	else
+-		strlcpy(filename, file_name, sizeof(filename));
++		strscpy(filename, file_name, sizeof(filename));
+ 
+ 	skb = genlmsg_new(NLMSG_HDRLEN +
+ 			  nla_total_size(sizeof(type)) +
+diff --git a/tree/platform/icnss2/main.c b/tree/platform/icnss2/main.c
+index cb4062f..b6e5026 100755
+--- a/tree/platform/icnss2/main.c
++++ b/tree/platform/icnss2/main.c
+@@ -46,6 +46,11 @@
+ #include <linux/remoteproc.h>
+ #include <linux/version.h>
+ #include <trace/hooks/remoteproc.h>
++/* 6.18 has no ida_simple_*(): the same with ida_alloc_*() */
++static inline int __tapas_ida_simple_get(struct ida *ida, unsigned int start, unsigned int end, gfp_t gfp)
++{
++	return end ? ida_alloc_range(ida, start, end - 1, gfp) : ida_alloc_min(ida, start, gfp);
++}
+ #ifdef CONFIG_SLATE_MODULE_ENABLED
+ #include <linux/soc/qcom/slatecom_interface.h>
+ #include <linux/soc/qcom/slate_events_bridge_intf.h>
+@@ -1251,7 +1256,7 @@ static int icnss_driver_event_fw_ready_ind(struct icnss_priv *priv, void *data)
+ 	if (!priv)
+ 		return -ENODEV;
+ 
+-	del_timer(&priv->recovery_timer);
++	timer_delete(&priv->recovery_timer);
+ 	set_bit(ICNSS_FW_READY, &priv->state);
+ 	clear_bit(ICNSS_MODE_ON, &priv->state);
+ 	atomic_set(&priv->soc_wake_ref_count, 0);
+@@ -2233,7 +2238,7 @@ static int icnss_wpss_notifier_nb(struct notifier_block *nb,
+ 
+ 
+ 	if (priv->wpss_self_recovery_enabled)
+-		del_timer(&priv->wpss_ssr_timer);
++		timer_delete(&priv->wpss_ssr_timer);
+ 
+ 	priv->is_ssr = true;
+ 
+@@ -2726,7 +2731,7 @@ static int icnss_ramdump_devnode_init(struct icnss_priv *priv)
+ 	int ret = 0;
+ 
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0))
+-	priv->icnss_ramdump_class = class_create(THIS_MODULE, ICNSS_RAMDUMP_NAME);
++	priv->icnss_ramdump_class = class_create(ICNSS_RAMDUMP_NAME);
+ #else
+ 	priv->icnss_ramdump_class = class_create(ICNSS_RAMDUMP_NAME);
+ #endif
+@@ -2765,7 +2770,7 @@ void *icnss_create_ramdump_device(struct icnss_priv *priv, const char *dev_name)
+ 
+ 	snprintf(ramdump_info->name, ARRAY_SIZE(ramdump_info->name), "icnss_%s", dev_name);
+ 
+-	ramdump_info->minor = ida_simple_get(&rd_minor_id, 0, RAMDUMP_NUM_DEVICES, GFP_KERNEL);
++	ramdump_info->minor = __tapas_ida_simple_get(&rd_minor_id, 0, RAMDUMP_NUM_DEVICES, GFP_KERNEL);
+ 	if (ramdump_info->minor < 0) {
+ 		icnss_pr_err("%s: No more minor numbers left! rc:%d\n", __func__,
+ 			     ramdump_info->minor);
+@@ -2786,7 +2791,7 @@ void *icnss_create_ramdump_device(struct icnss_priv *priv, const char *dev_name)
+ 	return (void *)ramdump_info;
+ 
+ fail_device_create:
+-	ida_simple_remove(&rd_minor_id, ramdump_info->minor);
++	ida_free(&rd_minor_id, ramdump_info->minor);
+ fail_out_of_minors:
+ 	kfree(ramdump_info);
+ 	return ERR_PTR(ret);
+@@ -3011,8 +3016,9 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
+ 	icnss_pr_dbg("tcdev node->name=%s\n", dev_node->name);
+ 
+ 	if (of_find_property(dev_node, "#cooling-cells", NULL)) {
+-		icnss_tcdev->tcdev = thermal_of_cooling_device_register(
+-						dev_node,
++		/* tapas: 7.3 wants the parent device and the child node. */
++		icnss_tcdev->tcdev = devm_thermal_of_child_cooling_device_register(
++						dev, dev_node,
+ 						cdev_node_name, icnss_tcdev,
+ 						&icnss_cooling_ops);
+ 		if (IS_ERR_OR_NULL(icnss_tcdev->tcdev)) {
+@@ -3414,10 +3420,10 @@ int icnss_get_soc_info(struct device *dev, struct icnss_soc_info *info)
+ 	info->fw_version = priv->fw_version_info.fw_version;
+ 	fw_build_timestamp = priv->fw_version_info.fw_build_timestamp;
+ 	fw_build_timestamp[WLFW_MAX_TIMESTAMP_LEN] = '\0';
+-	strlcpy(info->fw_build_timestamp,
++	strscpy(info->fw_build_timestamp,
+ 		priv->fw_version_info.fw_build_timestamp,
+ 		WLFW_MAX_TIMESTAMP_LEN + 1);
+-	strlcpy(info->fw_build_id, priv->fw_build_id,
++	strscpy(info->fw_build_id, priv->fw_build_id,
+ 	        ICNSS_WLFW_MAX_BUILD_ID_LEN + 1);
+ 	info->rd_card_chain_cap = priv->rd_card_chain_cap;
+ 	info->phy_he_channel_width_cap = priv->phy_he_channel_width_cap;
+@@ -4813,7 +4819,7 @@ static int icnss_probe(struct platform_device *pdev)
+ 		return -EEXIST;
+ 	}
+ 
+-	of_id = of_match_device(icnss_dt_match, &pdev->dev);
++	of_id = of_match_node(icnss_dt_match, (pdev)->dev.of_node);
+ 	if (!of_id || !of_id->data) {
+ 		icnss_pr_err("Failed to find of match device!\n");
+ 		ret = -ENODEV;
+@@ -4988,7 +4994,7 @@ void icnss_destroy_ramdump_device(struct icnss_ramdump_info *ramdump_info)
+ 
+ 	device_unregister(ramdump_info->dev);
+ 
+-	ida_simple_remove(&rd_minor_id, ramdump_info->minor);
++	ida_free(&rd_minor_id, ramdump_info->minor);
+ 
+ 	kfree(ramdump_info);
+ }
+@@ -5005,16 +5011,16 @@ static void icnss_unregister_power_supply_notifier(struct icnss_priv *priv)
+ 	}
+ }
+ 
+-static int icnss_remove(struct platform_device *pdev)
++static void icnss_remove(struct platform_device *pdev)
+ {
+ 	struct icnss_priv *priv = dev_get_drvdata(&pdev->dev);
+ 
+ 	icnss_pr_info("Removing driver: state: 0x%lx\n", priv->state);
+ 
+-	del_timer(&priv->recovery_timer);
++	timer_delete(&priv->recovery_timer);
+ 
+ 	if (priv->wpss_self_recovery_enabled)
+-		del_timer(&priv->wpss_ssr_timer);
++		timer_delete(&priv->wpss_ssr_timer);
+ 
+ 	device_init_wakeup(&priv->pdev->dev, false);
+ 
+@@ -5077,13 +5083,11 @@ static int icnss_remove(struct platform_device *pdev)
+ 	icnss_deinitialize_mem_pool();
+ 
+ 	dev_set_drvdata(&pdev->dev, NULL);
+-
+-	return 0;
+ }
+ 
+ void icnss_recovery_timeout_hdlr(struct timer_list *t)
+ {
+-	struct icnss_priv *priv = from_timer(priv, t, recovery_timer);
++	struct icnss_priv *priv = timer_container_of(priv, t, recovery_timer);
+ 
+ 	/* This is to handle if slate is not up and modem SSR is triggered */
+ 	if (priv->is_slate_rfa && !test_bit(ICNSS_SLATE_UP, &priv->state))
+@@ -5095,7 +5099,7 @@ void icnss_recovery_timeout_hdlr(struct timer_list *t)
+ 
+ void icnss_wpss_ssr_timeout_hdlr(struct timer_list *t)
+ {
+-	struct icnss_priv *priv = from_timer(priv, t, wpss_ssr_timer);
++	struct icnss_priv *priv = timer_container_of(priv, t, wpss_ssr_timer);
+ 
+ 	icnss_pr_err("Timeout waiting for WPSS SSR notification 0x%lx\n",
+ 		      priv->state);
+diff --git a/tree/platform/icnss2/qmi.c b/tree/platform/icnss2/qmi.c
+index 3162eaa..0c61453 100644
+--- a/tree/platform/icnss2/qmi.c
++++ b/tree/platform/icnss2/qmi.c
+@@ -770,7 +770,7 @@ int wlfw_cap_send_sync_msg(struct icnss_priv *priv)
+ 	if (resp->fw_version_info_valid) {
+ 		priv->fw_version_info.fw_version =
+ 			resp->fw_version_info.fw_version;
+-		strlcpy(priv->fw_version_info.fw_build_timestamp,
++		strscpy(priv->fw_version_info.fw_build_timestamp,
+ 				resp->fw_version_info.fw_build_timestamp,
+ 				WLFW_MAX_TIMESTAMP_LEN + 1);
+ 	}
+@@ -795,7 +795,7 @@ int wlfw_cap_send_sync_msg(struct icnss_priv *priv)
+ 	}
+ 
+ 	if (resp->fw_build_id_valid)
+-		strlcpy(priv->fw_build_id, resp->fw_build_id,
++		strscpy(priv->fw_build_id, resp->fw_build_id,
+ 			QMI_WLFW_MAX_BUILD_ID_LEN_V01 + 1);
+ 
+ 	if (resp->rd_card_chain_cap_valid) {
+@@ -967,7 +967,7 @@ static int icnss_dms_connect_to_server(struct icnss_priv *priv,
+ 	sq.sq_node = node;
+ 	sq.sq_port = port;
+ 
+-	ret = kernel_connect(qmi_dms->sock, (struct sockaddr *)&sq,
++	ret = kernel_connect(qmi_dms->sock, (struct sockaddr_unsized *)&sq,
+ 			     sizeof(sq), 0);
+ 	if (ret < 0) {
+ 		icnss_pr_err("Failed to connect to QMI DMS remote service Node: %d Port: %d\n",
+@@ -1069,13 +1069,13 @@ static int icnss_get_bdf_file_name(struct icnss_priv *priv,
+ 				 BIN_BDF_FILE_NAME_PREFIX "b%02x",
+ 				 priv->board_id);
+ 		if (priv->foundry_name) {
+-			strlcpy(foundry_specific_filename, filename_tmp, ICNSS_MAX_FILE_NAME);
++			strscpy(foundry_specific_filename, filename_tmp, ICNSS_MAX_FILE_NAME);
+ 			memmove(foundry_specific_filename + BDWLAN_SIZE + 1,
+ 				foundry_specific_filename + BDWLAN_SIZE,
+ 				BDWLAN_SIZE - 1);
+ 			foundry_specific_filename[BDWLAN_SIZE] = priv->foundry_name;
+ 			foundry_specific_filename[ICNSS_MAX_FILE_NAME - 1] = '\0';
+-			strlcpy(filename_tmp, foundry_specific_filename, ICNSS_MAX_FILE_NAME);
++			strscpy(filename_tmp, foundry_specific_filename, ICNSS_MAX_FILE_NAME);
+ 		}
+ 		break;
+ 	case ICNSS_BDF_REGDB:
+@@ -2680,18 +2680,18 @@ static void wlfw_qdss_trace_save_ind_cb(struct qmi_handle *qmi,
+ 	event_data->total_size = ind_msg->total_size;
+ 
+ 	if (ind_msg->file_name_valid)
+-		strlcpy(event_data->file_name, ind_msg->file_name,
++		strscpy(event_data->file_name, ind_msg->file_name,
+ 			QDSS_TRACE_FILE_NAME_MAX + 1);
+ 
+ 	if (ind_msg->source == 1) {
+ 		if (!ind_msg->file_name_valid)
+-			strlcpy(event_data->file_name, "qdss_trace_wcss_etb",
++			strscpy(event_data->file_name, "qdss_trace_wcss_etb",
+ 				QDSS_TRACE_FILE_NAME_MAX + 1);
+ 	icnss_driver_event_post(priv, ICNSS_DRIVER_EVENT_QDSS_TRACE_REQ_DATA,
+ 				0, event_data);
+ 	} else {
+ 		if (!ind_msg->file_name_valid)
+-			strlcpy(event_data->file_name, "qdss_trace_ddr",
++			strscpy(event_data->file_name, "qdss_trace_ddr",
+ 				QDSS_TRACE_FILE_NAME_MAX + 1);
+ 	icnss_driver_event_post(priv, ICNSS_DRIVER_EVENT_QDSS_TRACE_SAVE,
+ 				0, event_data);
+@@ -2791,7 +2791,7 @@ static void icnss_wlfw_m3_dump_upload_segs_req_ind_cb(struct qmi_handle *qmi,
+ 		event_data->m3_segment[i].addr = segment_addr;
+ 		event_data->m3_segment[i].size = ind_msg->m3_segment[i].size;
+ 		event_data->m3_segment[i].type = ind_msg->m3_segment[i].type;
+-		strlcpy(event_data->m3_segment[i].name,
++		strscpy(event_data->m3_segment[i].name,
+ 			ind_msg->m3_segment[i].name,
+ 			WLFW_MAX_STR_LEN + 1);
+ 
+@@ -3137,7 +3137,7 @@ int icnss_connect_to_fw_server(struct icnss_priv *priv, void *data)
+ 	sq.sq_family = AF_QIPCRTR;
+ 	sq.sq_node = event_data->node;
+ 	sq.sq_port = event_data->port;
+-	ret = kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
++	ret = kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
+ 	if (ret < 0) {
+ 		icnss_pr_err("Fail to connect to remote service port\n");
+ 		goto out;
+@@ -3287,7 +3287,7 @@ int icnss_send_wlan_enable_to_fw(struct icnss_priv *priv,
+ 	}
+ 
+ 	req.host_version_valid = 1;
+-	strlcpy(req.host_version, host_version,
++	strscpy(req.host_version, host_version,
+ 		WLFW_MAX_STR_LEN + 1);
+ 
+ 	req.tgt_cfg_valid = 1;
+@@ -3965,7 +3965,7 @@ static int ims_new_server(struct qmi_handle *qmi,
+ 	sq.sq_family = AF_QIPCRTR;
+ 	sq.sq_node = service->node;
+ 	sq.sq_port = service->port;
+-	ret = kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
++	ret = kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
+ 	if (ret < 0) {
+ 		icnss_pr_err("Fail to connect to remote service port\n");
+ 		return ret;
+diff --git a/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c b/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c
+index 21f9be6..65a14b7 100644
+--- a/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c
++++ b/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c
+@@ -6608,6 +6608,7 @@ static QDF_STATUS dp_vdev_detach_wifi3(struct cdp_soc_t *cdp_soc,
+ 	if (!vdev)
+ 		return QDF_STATUS_E_FAILURE;
+ 
++	dp_tapas_map_forget(soc, vdev_id);	/* tapas: Wi-Fi 1 */
+ 	soc->arch_ops.txrx_vdev_detach(soc, vdev);
+ 
+ 	pdev = vdev->pdev;
+diff --git a/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c b/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c
+index 9044052..a594a3a 100644
+--- a/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c
++++ b/tree/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c
+@@ -2613,6 +2613,156 @@ void dp_rx_reset_roaming_peer(struct dp_soc *soc, uint8_t vdev_id,
+  * Return: QDF_STATUS code
+  */
+ 
++/* Device compatibility. */
++#include <linux/bottom_half.h>
++#include <linux/spinlock.h>
++
++#define TAPAS_EARLY_KEEP 8
++#define TAPAS_ALL_VDEVS  0xff
++
++struct tapas_early_map {
++	struct dp_soc *soc;
++	uint32_t seq;
++	uint16_t peer_id;
++	uint16_t hw_peer_id;
++	uint16_t ast_hash;
++	uint8_t vdev_id;
++	uint8_t mac[QDF_MAC_ADDR_SIZE];
++};
++
++static struct tapas_early_map tapas_early_maps[TAPAS_EARLY_KEEP];
++static uint32_t tapas_early_seq;
++static DEFINE_SPINLOCK(tapas_early_map_lock);
++
++/* the entry for this id or this peer, else a free one, else the oldest (*evicted set) */
++static struct tapas_early_map *tapas_early_slot(struct dp_soc *soc,
++											  uint16_t peer_id,
++											  uint8_t vdev_id, uint8_t *mac,
++											  bool *evicted)
++{
++	struct tapas_early_map *e, *free = NULL, *oldest = NULL;
++	int i;
++
++	for (i = 0; i < TAPAS_EARLY_KEEP; i++) {
++		e = &tapas_early_maps[i];
++		if (!e->soc) {
++			if (!free)
++				free = e;
++			continue;
++		}
++		if (e->soc == soc &&
++			(e->peer_id == peer_id ||
++			 (e->vdev_id == vdev_id &&
++			  !qdf_mem_cmp(e->mac, mac, QDF_MAC_ADDR_SIZE))))
++			return e;
++		if (!oldest || (int32_t)(e->seq - oldest->seq) < 0)
++			oldest = e;
++	}
++	if (free)
++		return free;
++	*evicted = true;
++	return oldest;
++}
++
++static void dp_tapas_map_stash(struct dp_soc *soc, uint16_t peer_id,
++							  uint16_t hw_peer_id, uint8_t vdev_id,
++							  uint8_t *mac, uint16_t ast_hash)
++{
++	struct tapas_early_map *slot;
++	bool evicted = false;
++
++	spin_lock_bh(&tapas_early_map_lock);
++	slot = tapas_early_slot(soc, peer_id, vdev_id, mac, &evicted);
++	slot->soc = soc;
++	slot->seq = ++tapas_early_seq;
++	slot->peer_id = peer_id;
++	slot->hw_peer_id = hw_peer_id;
++	slot->ast_hash = ast_hash;
++	slot->vdev_id = vdev_id;
++	qdf_mem_copy(slot->mac, mac, QDF_MAC_ADDR_SIZE);
++	spin_unlock_bh(&tapas_early_map_lock);
++
++	dp_err("tapas: peer map of peer_id %u (" QDF_MAC_ADDR_FMT ", vdev %u) found no peer to take it, kept%s",
++		   peer_id, QDF_MAC_ADDR_REF(mac), vdev_id,
++		   evicted ? " (table full, the oldest dropped)" : "");
++}
++
++static void dp_tapas_map_drop(struct dp_soc *soc, uint16_t peer_id)
++{
++	int i;
++
++	spin_lock_bh(&tapas_early_map_lock);
++	for (i = 0; i < TAPAS_EARLY_KEEP; i++)
++		if (tapas_early_maps[i].soc == soc &&
++			tapas_early_maps[i].peer_id == peer_id)
++			tapas_early_maps[i].soc = NULL;
++	spin_unlock_bh(&tapas_early_map_lock);
++	dp_tapas_addba_flush(soc, peer_id, false);
++}
++
++/* the vdev (or, TAPAS_ALL_VDEVS, the whole DP soc) goes away: its kept maps with it */
++void dp_tapas_map_forget(struct dp_soc *soc, uint8_t vdev_id)
++{
++	int i, n = 0;
++
++	spin_lock_bh(&tapas_early_map_lock);
++	for (i = 0; i < TAPAS_EARLY_KEEP; i++) {
++		struct tapas_early_map *e = &tapas_early_maps[i];
++
++		if (e->soc == soc &&
++			(vdev_id == TAPAS_ALL_VDEVS || e->vdev_id == vdev_id)) {
++			e->soc = NULL;
++			n++;
++		}
++	}
++	spin_unlock_bh(&tapas_early_map_lock);
++	if (vdev_id == TAPAS_ALL_VDEVS)
++		dp_tapas_addba_flush(soc, HTT_INVALID_PEER, false);
++	if (n)
++		dp_err("tapas: %d kept peer map(s) dropped with vdev %u", n, vdev_id);
++}
++
++void dp_tapas_map_replay(struct dp_soc *soc, uint8_t vdev_id, uint8_t *peer_mac)
++{
++	struct tapas_early_map m = { 0 };
++	bool have = false, busy;
++	int i;
++
++	spin_lock_bh(&tapas_early_map_lock);
++	for (i = 0; i < TAPAS_EARLY_KEEP; i++) {
++		struct tapas_early_map *e = &tapas_early_maps[i];
++
++		if (e->soc == soc && e->vdev_id == vdev_id &&
++			!qdf_mem_cmp(e->mac, peer_mac, QDF_MAC_ADDR_SIZE)) {
++			m = *e;
++			e->soc = NULL;
++			have = true;
++			break;
++		}
++	}
++	spin_unlock_bh(&tapas_early_map_lock);
++	if (!have)
++		return;
++
++	qdf_spin_lock_bh(&soc->peer_map_lock);
++	busy = m.peer_id >= soc->max_peer_id ||
++		   soc->peer_id_to_obj_map[m.peer_id];
++	qdf_spin_unlock_bh(&soc->peer_map_lock);
++	if (busy) {
++		dp_err("tapas: peer_id %u (" QDF_MAC_ADDR_FMT ") is taken, early map not replayed",
++			   m.peer_id, QDF_MAC_ADDR_REF(peer_mac));
++		return;
++	}
++
++	dp_err("tapas: replaying the early peer map: peer_id %u (" QDF_MAC_ADDR_FMT ", vdev %u)",
++		   m.peer_id, QDF_MAC_ADDR_REF(peer_mac), vdev_id);
++	local_bh_disable();
++	dp_rx_peer_map_handler(soc, m.peer_id, m.hw_peer_id, m.vdev_id,
++						   m.mac, m.ast_hash, 0);
++	local_bh_enable();
++	dp_tapas_addba_flush(soc, m.peer_id, true);
++}
++
+ QDF_STATUS
+ dp_rx_peer_map_handler(struct dp_soc *soc, uint16_t peer_id,
+ 		       uint16_t hw_peer_id, uint8_t vdev_id,
+@@ -2632,6 +2782,9 @@ dp_rx_peer_map_handler(struct dp_soc *soc, uint16_t peer_id,
+ 	 * obj map
+ 	 */
+ 	if (is_wds) {
++		dp_err("tapas: peer map peer_id %u hw %u vdev %u " QDF_MAC_ADDR_FMT ": as a WDS entry",
++			   peer_id, hw_peer_id, vdev_id,
++			   QDF_MAC_ADDR_REF(peer_mac_addr));
+ 		if (!soc->ast_offload_support) {
+ 			peer = dp_peer_get_ref_by_id(soc, peer_id,
+ 						     DP_MOD_ID_HTT);
+diff --git a/tree/qca-wifi-host-cmn/hif/src/ce/ce_main.c b/tree/qca-wifi-host-cmn/hif/src/ce/ce_main.c
+index f22c51f..777e499 100644
+--- a/tree/qca-wifi-host-cmn/hif/src/ce/ce_main.c
++++ b/tree/qca-wifi-host-cmn/hif/src/ce/ce_main.c
+@@ -1456,17 +1456,22 @@ static bool ce_mark_datapath(struct CE_state *ce_state)
+  * @ring: ring state being examined
+  * @type: "src_ring" or "dest_ring" string for identifying the ring
+  *
+- * Warns on non-zero index values.
+- * Causes a kernel panic if the ring is not empty durring initialization.
++ * Warns on non-zero index values and returns -EIO if write_index != sw_index
++ * (for example during an overlapping FW crash/reset in SSR reinit) so ce_init()
++ * can fail and clean up cleanly without panicking the kernel.
+  */
+-static void ce_ring_test_initial_indexes(int ce_id, struct CE_ring_state *ring,
+-					 char *type)
++static int ce_ring_test_initial_indexes(int ce_id, struct CE_ring_state *ring,
++					char *type)
+ {
+ 	if (ring->write_index != 0 || ring->sw_index != 0)
+ 		hif_err("ce %d, %s, initial sw_index = %d, initial write_index =%d",
+ 			  ce_id, type, ring->sw_index, ring->write_index);
+-	if (ring->write_index != ring->sw_index)
+-		QDF_BUG(0);
++	if (ring->write_index != ring->sw_index) {
++		hif_err("ce %d, %s, index mismatch during init; aborting ce_init",
++			ce_id, type);
++		return -EIO;
++	}
++	return 0;
+ }
+ 
+ #ifdef IPA_OFFLOAD
+@@ -2256,8 +2261,9 @@ struct CE_handle *ce_init(struct hif_softc *scn,
+ 			if (status < 0)
+ 				goto error_target_access;
+ 
+-			ce_ring_test_initial_indexes(CE_id, src_ring,
+-						     "src_ring");
++			if (ce_ring_test_initial_indexes(CE_id, src_ring,
++							 "src_ring"))
++				goto error_target_access;
+ 		}
+ 	}
+ 
+@@ -2288,8 +2294,9 @@ struct CE_handle *ce_init(struct hif_softc *scn,
+ 			if (status < 0)
+ 				goto error_target_access;
+ 
+-			ce_ring_test_initial_indexes(CE_id, dest_ring,
+-						     "dest_ring");
++			if (ce_ring_test_initial_indexes(CE_id, dest_ring,
++							 "dest_ring"))
++				goto error_target_access;
+ 
+ 			/* For srng based target, init status ring here */
+ 			if (ce_srng_based(CE_state->scn)) {
+diff --git a/tree/qca-wifi-host-cmn/hif/src/hif_napi.c b/tree/qca-wifi-host-cmn/hif/src/hif_napi.c
+index d8e651f..d903e4d 100644
+--- a/tree/qca-wifi-host-cmn/hif/src/hif_napi.c
++++ b/tree/qca-wifi-host-cmn/hif/src/hif_napi.c
+@@ -96,6 +96,7 @@ static void hif_init_rx_thread_napi(struct qca_napi_info *napii)
+  */
+ static void hif_deinit_rx_thread_napi(struct qca_napi_info *napii)
+ {
++	napi_disable(&napii->rx_thread_napi);
+ 	netif_napi_del(&napii->rx_thread_napi);
+ }
+ #else /* RECEIVE_OFFLOAD */
+diff --git a/tree/qca-wifi-host-cmn/hif/src/hif_runtime_pm.c b/tree/qca-wifi-host-cmn/hif/src/hif_runtime_pm.c
+index c165bc3..85307f8 100644
+--- a/tree/qca-wifi-host-cmn/hif/src/hif_runtime_pm.c
++++ b/tree/qca-wifi-host-cmn/hif/src/hif_runtime_pm.c
+@@ -1540,7 +1540,7 @@ int hif_pm_runtime_prevent_suspend(struct hif_opaque_softc *ol_sc,
+ 	if (!context)
+ 		return -EINVAL;
+ 
+-	if (in_irq())
++	if (in_hardirq())
+ 		WARN_ON(1);
+ 
+ 	spin_lock_bh(&rpm_ctx->runtime_lock);
+@@ -1574,7 +1574,7 @@ int hif_pm_runtime_allow_suspend(struct hif_opaque_softc *ol_sc,
+ 	if (!context)
+ 		return -EINVAL;
+ 
+-	if (in_irq())
++	if (in_hardirq())
+ 		WARN_ON(1);
+ 
+ 	spin_lock_bh(&rpm_ctx->runtime_lock);
+diff --git a/tree/qca-wifi-host-cmn/os_if/linux/mlme/src/osif_cm_req.c b/tree/qca-wifi-host-cmn/os_if/linux/mlme/src/osif_cm_req.c
+index d0431fb..4efc10b 100644
+--- a/tree/qca-wifi-host-cmn/os_if/linux/mlme/src/osif_cm_req.c
++++ b/tree/qca-wifi-host-cmn/os_if/linux/mlme/src/osif_cm_req.c
+@@ -50,7 +50,7 @@ static void osif_cm_free_wep_key_params(struct wlan_cm_connect_req *connect_req)
+ 	}
+ }
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0) && LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0)
+ static QDF_STATUS
+ osif_cm_update_wep_seq_info(struct wlan_cm_connect_req *connect_req,
+ 			    const struct cfg80211_connect_params *req)
+diff --git a/tree/qca-wifi-host-cmn/os_if/linux/wlan_cfg80211.h b/tree/qca-wifi-host-cmn/os_if/linux/wlan_cfg80211.h
+index 1847769..ba003ac 100644
+--- a/tree/qca-wifi-host-cmn/os_if/linux/wlan_cfg80211.h
++++ b/tree/qca-wifi-host-cmn/os_if/linux/wlan_cfg80211.h
+@@ -509,7 +509,7 @@ void wlan_cfg80211_ch_switch_notify(struct net_device *dev,
+ 				    struct cfg80211_chan_def *chandef,
+ 				    unsigned int link_id)
+ {
+-	cfg80211_ch_switch_notify(dev, chandef, link_id, 0);
++	cfg80211_ch_switch_notify(dev, chandef, link_id);
+ }
+ #else
+ static inline
+@@ -517,7 +517,7 @@ void wlan_cfg80211_ch_switch_notify(struct net_device *dev,
+ 				    struct cfg80211_chan_def *chandef,
+ 				    unsigned int link_id)
+ {
+-	cfg80211_ch_switch_notify(dev, chandef, link_id, 0);
++	cfg80211_ch_switch_notify(dev, chandef, link_id);
+ }
+ #endif
+ #else
+diff --git a/tree/qca-wifi-host-cmn/os_if/linux/wlan_osif_features.h b/tree/qca-wifi-host-cmn/os_if/linux/wlan_osif_features.h
+index 7a75935..88bc1f8 100644
+--- a/tree/qca-wifi-host-cmn/os_if/linux/wlan_osif_features.h
++++ b/tree/qca-wifi-host-cmn/os_if/linux/wlan_osif_features.h
+@@ -23,6 +23,7 @@
+ 
+ #ifndef _WLAN_OSIF_FEATURES_H_
+ #define _WLAN_OSIF_FEATURES_H_
++#define CFG80211_SINGLE_NETDEV_MULTI_LINK_SUPPORT 1
+ 
+ #include <linux/version.h>
+ 
+diff --git a/tree/qca-wifi-host-cmn/qdf/Kbuild b/tree/qca-wifi-host-cmn/qdf/Kbuild
+index e55fca0..766c06f 100644
+--- a/tree/qca-wifi-host-cmn/qdf/Kbuild
++++ b/tree/qca-wifi-host-cmn/qdf/Kbuild
+@@ -39,7 +39,7 @@ inc_file := $(obj)/$(DEPTH)/qdf_inc_opts
+ inc_var := $(shell echo $(INCS) > $(inc_file))
+ var := "@$(inc_file)"
+ 
+-EXTRA_CFLAGS+= $(var) $(COPTS) -Wno-unused-function
++ccflags-y+= $(var) $(COPTS) -Wno-unused-function
+ 
+ ifeq ($(strip ${QCA_PARTNER_MAKE_F_SUPPORT}),1)
+ MOD_CFLAGS = -D"KBUILD_STR(s)=\#s" -D"KBUILD_BASENAME=KBUILD_STR(qdf.mod)"  -D"KBUILD_MODNAME=KBUILD_STR(qdf)"
+@@ -121,7 +121,7 @@ endif
+ qdf-objs += $(qal-objs)
+ 
+ ifeq ($(BUILD_ADF_NET_IOCTL),1)
+-EXTRA_CFLAGS+= -DADF_NET_IOCTL_SUPPORT
++ccflags-y+= -DADF_NET_IOCTL_SUPPORT
+ #adf-objs += os/linux/adf_os_netlink_pvt.o \
+ #    net/linux/adf_net_event.o  \
+ #    net/linux/adf_net_wext.o    \
+@@ -152,7 +152,7 @@ ifeq ($(strip ${QCA_PARTNER_MAKE_F_SUPPORT}),1)
+ all: qdf.ko
+ 
+ qdf.mod.o: qdf.mod.c
+-	${CC} -c -o $@ ${EXTRA_CFLAGS} ${MOD_CFLAGS} $<
++	${CC} -c -o $@ ${ccflags-y} ${MOD_CFLAGS} $<
+ 
+ adf.o: ${adf-objs}
+ 	$(LD) -m elf32btsmip -r -o adf.o $(adf-objs)
+@@ -162,5 +162,5 @@ qdf.ko: qdf.o qdf.mod.o
+ 	$(LD) $(LDOPTS) -o qdf.ko qdf.o qdf.mod.o
+ 
+ %.o: %.c
+-	${CC} -c -o $@ ${EXTRA_CFLAGS} $<
++	${CC} -c -o $@ ${ccflags-y} $<
+ endif
+diff --git a/tree/qca-wifi-host-cmn/qdf/inc/osdep.h b/tree/qca-wifi-host-cmn/qdf/inc/osdep.h
+index b8456e6..d2e0f18 100644
+--- a/tree/qca-wifi-host-cmn/qdf/inc/osdep.h
++++ b/tree/qca-wifi-host-cmn/qdf/inc/osdep.h
+@@ -70,7 +70,7 @@
+  * fall back to using the immediate work queue.
+  */
+ #define qdf_sysctl_decl(f, ctl, write, filp, buffer, lenp, ppos) \
+-	f(struct ctl_table *ctl, int32_t write, void *buffer, \
++	f(const struct ctl_table *ctl, int32_t write, void *buffer, \
+ 	size_t *lenp, loff_t *ppos)
+ 
+ #define QDF_SYSCTL_PROC_DOINTVEC(ctl, write, filp, buffer, lenp, ppos) \
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_hrtimer.h b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_hrtimer.h
+index 811e4b6..ba77bdc 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_hrtimer.h
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_hrtimer.h
+@@ -29,6 +29,11 @@
+ #include <linux/timer.h>
+ #include <linux/jiffies.h>
+ #include <qdf_types.h>
++/* tapas: 7.3 moved hrtimer_callback_running() into hrtimer_bases.h. */
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
++#include <linux/hrtimer.h>
++#include <linux/hrtimer_bases.h>
++#endif
+ #include <i_qdf_trace.h>
+ 
+ /* hrtimer data type */
+@@ -144,8 +149,7 @@ static inline void  __qdf_hrtimer_init(__qdf_hrtimer_data_t *timer,
+ 	timer->ctx = ctx;
+ 
+ 	if (timer->ctx == QDF_CONTEXT_HARDWARE) {
+-		hrtimer_init(hrtimer, clock, hrt_mode);
+-		hrtimer->function = cback;
++		hrtimer_setup(hrtimer, cback, clock, hrt_mode);
+ 	} else if (timer->ctx == QDF_CONTEXT_TASKLET) {
+ 		QDF_BUG(0);
+ 	}
+@@ -164,8 +168,7 @@ static inline void  __qdf_hrtimer_init(__qdf_hrtimer_data_t *timer,
+ 	timer->ctx = ctx;
+ 
+ 	if (timer->ctx == QDF_CONTEXT_HARDWARE) {
+-		hrtimer_init(hrtimer, clock, hrt_mode);
+-		hrtimer->function = cback;
++		hrtimer_setup(hrtimer, cback, clock, hrt_mode);
+ 	} else if (timer->ctx == QDF_CONTEXT_TASKLET) {
+ 		tasklet_hrtimer_init(tasklet_hrtimer, cback, clock, hrt_mode);
+ 	}
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_lock.h b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_lock.h
+index ecc7114..df8cfa1 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_lock.h
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_lock.h
+@@ -263,7 +263,7 @@ static inline int __qdf_spin_is_locked(__qdf_spinlock_t *lock)
+  */
+ static inline int __qdf_spin_trylock_bh(__qdf_spinlock_t *lock)
+ {
+-	if (likely(irqs_disabled() || in_irq() || in_softirq()))
++	if (likely(irqs_disabled() || in_hardirq() || in_softirq()))
+ 		return spin_trylock(&lock->spinlock);
+ 
+ 	if (spin_trylock_bh(&lock->spinlock)) {
+@@ -293,7 +293,7 @@ static inline int __qdf_spin_trylock(__qdf_spinlock_t *lock)
+  */
+ static inline void __qdf_spin_lock_bh(__qdf_spinlock_t *lock)
+ {
+-	if (likely(irqs_disabled() || in_irq() || in_softirq())) {
++	if (likely(irqs_disabled() || in_hardirq() || in_softirq())) {
+ 		spin_lock(&lock->spinlock);
+ 	} else {
+ 		spin_lock_bh(&lock->spinlock);
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_net_if.h b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_net_if.h
+index 4725740..0c49118 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_net_if.h
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_net_if.h
+@@ -28,6 +28,8 @@
+ /* Include Files */
+ #include <qdf_types.h>
+ #include <qdf_util.h>
++#include <linux/list.h>
++#include <linux/mutex.h>
+ #include <linux/netdevice.h>
+ 
+ struct qdf_net_if;
+@@ -45,7 +47,25 @@ __qdf_net_if_create_dummy_if(struct qdf_net_if *nif)
+ {
+ 	int ret;
+ 
+-	ret = init_dummy_netdev((struct net_device *)nif);
++	struct net_device *dev = (struct net_device *)nif;
++	dev->reg_state = NETREG_DUMMY;
++	set_bit(__LINK_STATE_PRESENT, &dev->state);
++	set_bit(__LINK_STATE_START, &dev->state);
++	INIT_LIST_HEAD(&dev->napi_list);
++	INIT_LIST_HEAD(&dev->unreg_list);
++	INIT_LIST_HEAD(&dev->close_list);
++	INIT_LIST_HEAD(&dev->link_watch_list);
++	INIT_LIST_HEAD(&dev->adj_list.upper);
++	INIT_LIST_HEAD(&dev->adj_list.lower);
++	INIT_LIST_HEAD(&dev->ptype_all);
++	INIT_LIST_HEAD(&dev->ptype_specific);
++	INIT_LIST_HEAD(&dev->net_notifier_list);
++#ifdef CONFIG_LOCKDEP
++	INIT_LIST_HEAD(&dev->unlink_list);
++#endif
++	mutex_init(&dev->lock);
++	dev_net_set(dev, &init_net);
++	ret = 0;
+ 
+ 	return qdf_status_from_os_return(ret);
+ }
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_str.h b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_str.h
+index 5dc2469..e5c63cd 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_str.h
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_str.h
+@@ -28,7 +28,7 @@
+ 
+ #define __qdf_is_space(c) isspace(c)
+ #define __qdf_str_cmp(left, right) strcmp(left, right)
+-#define __qdf_str_lcopy(dest, src, dest_size) strlcpy(dest, src, dest_size)
++#define __qdf_str_lcopy(dest, src, dest_size) strscpy(dest, src, dest_size)
+ #define __qdf_str_left_trim(str) skip_spaces(str)
+ #define __qdf_str_len(str) strlen(str)
+ #define __qdf_str_trim(str) strim(str)
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_timer.h b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_timer.h
+index 1bbf212..0ddade7 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_timer.h
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_timer.h
+@@ -49,7 +49,7 @@ struct __qdf_timer_t {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
+ static inline void __os_timer_shim(struct timer_list *os_timer)
+ {
+-	struct __qdf_timer_t *timer = from_timer(timer, os_timer, os_timer);
++	struct __qdf_timer_t *timer = timer_container_of(timer, os_timer, os_timer);
+ 
+ 	timer->callback(timer->context);
+ }
+@@ -156,22 +156,22 @@ static inline bool __qdf_timer_mod(struct __qdf_timer_t *timer, uint32_t msec)
+ 
+ static inline bool __qdf_timer_stop(struct __qdf_timer_t *timer)
+ {
+-	return !!del_timer(&timer->os_timer);
++	return !!timer_delete(&timer->os_timer);
+ }
+ 
+ static inline void __qdf_timer_free(struct __qdf_timer_t *timer)
+ {
+ 	struct timer_list *os_timer = &timer->os_timer;
+ 
+-	del_timer_sync(os_timer);
++	timer_delete_sync(os_timer);
+ 
+ 	if (object_is_on_stack(os_timer))
+-		destroy_timer_on_stack(os_timer);
++		timer_destroy_on_stack(os_timer);
+ }
+ 
+ static inline bool __qdf_timer_sync_cancel(struct __qdf_timer_t *timer)
+ {
+-	return del_timer_sync(&timer->os_timer);
++	return timer_delete_sync(&timer->os_timer);
+ }
+ 
+ #endif /* _I_QDF_TIMER_H */
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_types.h b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_types.h
+index 6a83662..31ddddd 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_types.h
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_types.h
+@@ -45,7 +45,7 @@
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+ #include <linux/stdarg.h>
+ #else
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #endif
+ #include <linux/list.h>
+ #include <linux/mutex.h>
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_util.h b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_util.h
+index 9bcde5b..3c3ebb5 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_util.h
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/i_qdf_util.h
+@@ -33,6 +33,8 @@
+ #include <linux/average.h>
+ 
+ #include <linux/random.h>
++/* tapas: 7.3 split the hex helpers out of kernel.h. */
++#include <linux/hex.h>
+ #include <linux/io.h>
+ 
+ #include <qdf_types.h>
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_crypto.c b/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_crypto.c
+index 53b0b23..66166bd 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_crypto.c
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_crypto.c
+@@ -172,9 +172,21 @@ static inline void leftshift_onebit(const uint8_t *input, uint8_t *output)
+ 	}
+ }
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
++typedef struct aes_enckey qdf_aes_ctx_t;
++#define qdf_aes_prepare(ctx, key) aes_prepareenckey((ctx), (key), AES_KEYSIZE_128)
++#else
++typedef struct crypto_aes_ctx qdf_aes_ctx_t;
++static inline int qdf_aes_prepare(struct crypto_aes_ctx *ctx,
++				  const uint8_t *key)
++{
++	return aes_expandkey(ctx, key, AES_KEYSIZE_128);
++}
++#endif
++
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
+ static void
+-generate_subkey(struct crypto_aes_ctx *aes_ctx, uint8_t *k1, uint8_t *k2)
++generate_subkey(qdf_aes_ctx_t *aes_ctx, uint8_t *k1, uint8_t *k2)
+ {
+ 	uint8_t l[AES_BLOCK_SIZE], tmp[AES_BLOCK_SIZE];
+ 	const uint8_t const_rb[AES_BLOCK_SIZE] = {
+@@ -258,13 +270,13 @@ int qdf_crypto_aes_128_cmac(const uint8_t *key, const uint8_t *data,
+ 	uint8_t k1[AES_KEYSIZE_128], k2[AES_KEYSIZE_128];
+ 	int cmp_blk;
+ 	int i, num_block = (len + 15) / AES_BLOCK_SIZE;
+-	struct crypto_aes_ctx aes_ctx;
++	qdf_aes_ctx_t aes_ctx;
+ 	int ret;
+ 
+ 	/*
+ 	 * Calculate MIC and then copy
+ 	 */
+-	ret = aes_expandkey(&aes_ctx, key, AES_KEYSIZE_128);
++	ret = qdf_aes_prepare(&aes_ctx, key);
+ 	if (ret) {
+ 		qdf_err("aes_expandkey failed (%d)", ret);
+ 		return ret;
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_mc_timer.c b/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_mc_timer.c
+index 6926702..58e10bb 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_mc_timer.c
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_mc_timer.c
+@@ -506,7 +506,7 @@ QDF_STATUS qdf_mc_timer_destroy(qdf_mc_timer_t *timer)
+ 
+ 	case QDF_TIMER_STATE_RUNNING:
+ 		/* Stop the timer first */
+-		del_timer(&(timer->platform_info.timer));
++		timer_delete(&(timer->platform_info.timer));
+ 		v_status = QDF_STATUS_SUCCESS;
+ 		break;
+ 	case QDF_TIMER_STATE_STOPPED:
+@@ -593,7 +593,7 @@ QDF_STATUS qdf_mc_timer_destroy(qdf_mc_timer_t *timer)
+ 
+ 	case QDF_TIMER_STATE_RUNNING:
+ 		/* Stop the timer first */
+-		del_timer(&(timer->platform_info.timer));
++		timer_delete(&(timer->platform_info.timer));
+ 		v_status = QDF_STATUS_SUCCESS;
+ 		break;
+ 
+@@ -753,7 +753,7 @@ QDF_STATUS qdf_mc_timer_stop(qdf_mc_timer_t *timer)
+ 
+ 	qdf_spin_unlock_irqrestore(&timer->platform_info.spinlock);
+ 
+-	del_timer(&(timer->platform_info.timer));
++	timer_delete(&(timer->platform_info.timer));
+ 
+ 	qdf_spin_lock_irqsave(&timer->platform_info.spinlock);
+ 	timer->state = QDF_TIMER_STATE_STOPPED;
+@@ -795,7 +795,7 @@ QDF_STATUS qdf_mc_timer_stop_sync(qdf_mc_timer_t *timer)
+ 	timer->state = QDF_TIMER_STATE_STOPPED;
+ 
+ 	qdf_spin_unlock_irqrestore(&timer->platform_info.spinlock);
+-	del_timer_sync(&(timer->platform_info.timer));
++	timer_delete_sync(&(timer->platform_info.timer));
+ 
+ 	qdf_try_allowing_sleep(timer->type);
+ 
+diff --git a/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_nbuf.c b/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_nbuf.c
+index c05c60a..4d9b5f8 100644
+--- a/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_nbuf.c
++++ b/tree/qca-wifi-host-cmn/qdf/linux/src/qdf_nbuf.c
+@@ -26,6 +26,7 @@
+ #include <linux/kernel.h>
+ #include <linux/version.h>
+ #include <linux/skbuff.h>
++#include <linux/skbuff_ref.h>
+ #include <linux/module.h>
+ #include <linux/proc_fs.h>
+ #include <qdf_atomic.h>
+diff --git a/tree/qca-wifi-host-cmn/umac/wifi_pos/src/wifi_pos_main.c b/tree/qca-wifi-host-cmn/umac/wifi_pos/src/wifi_pos_main.c
+index c87df3f..febb772 100644
+--- a/tree/qca-wifi-host-cmn/umac/wifi_pos/src/wifi_pos_main.c
++++ b/tree/qca-wifi-host-cmn/umac/wifi_pos/src/wifi_pos_main.c
+@@ -1079,7 +1079,7 @@ QDF_STATUS wifi_pos_populate_caps(struct wlan_objmgr_psoc *psoc,
+ 	if (!ch_list)
+ 		return QDF_STATUS_E_NOMEM;
+ 
+-	strlcpy(caps->oem_target_signature,
++	strscpy(caps->oem_target_signature,
+ 		OEM_TARGET_SIGNATURE,
+ 		OEM_TARGET_SIGNATURE_LEN);
+ 	caps->oem_target_type = wifi_pos_obj->oem_target_type;
+diff --git a/tree/qca-wifi-host-cmn/utils/fwlog/dbglog_host.c b/tree/qca-wifi-host-cmn/utils/fwlog/dbglog_host.c
+index db40048..a98bb90 100644
+--- a/tree/qca-wifi-host-cmn/utils/fwlog/dbglog_host.c
++++ b/tree/qca-wifi-host-cmn/utils/fwlog/dbglog_host.c
+@@ -1569,8 +1569,12 @@ dbglog_debugfs_raw_data(wmi_unified_t wmi_handle, const uint8_t *buf,
+ 	struct sk_buff *skb;
+ 	size_t slot_len;
+ 
+-	if (WARN_ON(length > ATH6KL_FWLOG_PAYLOAD_SIZE))
+-		return -ENODEV;
++	if (unlikely(length > ATH6KL_FWLOG_PAYLOAD_SIZE)) {
++		AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
++				("dbglog raw len %u exceeds max %zu\n",
++				 length, (size_t)ATH6KL_FWLOG_PAYLOAD_SIZE));
++		return -EMSGSIZE;
++	}
+ 
+ 	slot_len = sizeof(*slot) + ATH6KL_FWLOG_PAYLOAD_SIZE;
+ 
+@@ -1642,8 +1646,12 @@ static int send_fw_diag_nl_data(const uint8_t *buffer, uint32_t len,
+ 	int radio;
+ 	int msg_len;
+ 
+-	if (WARN_ON(len > ATH6KL_FWLOG_PAYLOAD_SIZE))
+-		return -ENODEV;
++	if (unlikely(len > ATH6KL_FWLOG_PAYLOAD_SIZE)) {
++		AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
++				("fw diag nl len %u exceeds max %zu\n",
++				 len, (size_t)ATH6KL_FWLOG_PAYLOAD_SIZE));
++		return -EMSGSIZE;
++	}
+ 
+ 	if (nl_srv_is_initialized() != 0)
+ 		return -EIO;
+@@ -1739,8 +1747,11 @@ send_diag_netlink_data(const uint8_t *buffer, uint32_t len, uint32_t cmd)
+ 	tAniNlHdr *wnl;
+ 	int radio;
+ 
+-	if (WARN_ON(len > ATH6KL_FWLOG_PAYLOAD_SIZE))
+-		return -ENODEV;
++	if (unlikely(len > ATH6KL_FWLOG_PAYLOAD_SIZE)) {
++		diag_err_rl("diag payload len %u exceeds max %zu, dropping",
++			    len, (size_t)ATH6KL_FWLOG_PAYLOAD_SIZE);
++		return -EMSGSIZE;
++	}
+ 
+ 	if (nl_srv_is_initialized() != 0)
+ 		return -EIO;
+@@ -1805,8 +1816,12 @@ dbglog_process_netlink_data(wmi_unified_t wmi_handle, const uint8_t *buffer,
+ 	tAniNlHdr *wnl;
+ 	int radio;
+ 
+-	if (WARN_ON(len > ATH6KL_FWLOG_PAYLOAD_SIZE))
+-		return -ENODEV;
++	if (unlikely(len > ATH6KL_FWLOG_PAYLOAD_SIZE)) {
++		AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
++				("dbglog payload len %u exceeds max %zu\n",
++				 len, (size_t)ATH6KL_FWLOG_PAYLOAD_SIZE));
++		return -EMSGSIZE;
++	}
+ 
+ 	if (nl_srv_is_initialized() != 0)
+ 		return -EIO;
+diff --git a/tree/qca-wifi-host-cmn/utils/host_diag_log/src/host_diag_log.c b/tree/qca-wifi-host-cmn/utils/host_diag_log/src/host_diag_log.c
+index ff19de2..9ab4dcd 100644
+--- a/tree/qca-wifi-host-cmn/utils/host_diag_log/src/host_diag_log.c
++++ b/tree/qca-wifi-host-cmn/utils/host_diag_log/src/host_diag_log.c
+@@ -169,7 +169,7 @@ void host_diag_log_wlock(uint32_t reason, const char *wake_lock_name,
+ 	wlan_diag_event.reason = reason;
+ 	wlan_diag_event.timeout = timeout;
+ 	wlan_diag_event.name_len = strlen(wake_lock_name);
+-	strlcpy(&wlan_diag_event.name[0],
++	strscpy(&wlan_diag_event.name[0],
+ 			wake_lock_name,
+ 			wlan_diag_event.name_len+1);
+ 
+diff --git a/tree/qca-wifi-host-cmn/utils/logging/src/wlan_logging_sock_svc.c b/tree/qca-wifi-host-cmn/utils/logging/src/wlan_logging_sock_svc.c
+index 1c12fc4..8b19ce3 100644
+--- a/tree/qca-wifi-host-cmn/utils/logging/src/wlan_logging_sock_svc.c
++++ b/tree/qca-wifi-host-cmn/utils/logging/src/wlan_logging_sock_svc.c
+@@ -296,7 +296,7 @@ static int wlan_queue_logmsg_for_app(void)
+ 
+ static const char *current_process_name(void)
+ {
+-	if (in_irq())
++	if (in_hardirq())
+ 		return "irq";
+ 
+ 	if (in_softirq())
+diff --git a/tree/qca-wifi-host-cmn/utils/pktlog/linux_ac.c b/tree/qca-wifi-host-cmn/utils/pktlog/linux_ac.c
+index cd01028..61122b7 100644
+--- a/tree/qca-wifi-host-cmn/utils/pktlog/linux_ac.c
++++ b/tree/qca-wifi-host-cmn/utils/pktlog/linux_ac.c
+@@ -209,6 +209,7 @@ qdf_sysctl_decl(ath_sysctl_pktlog_enable, ctl, write, filp, buffer, lenp, ppos)
+ 	int ret, enable;
+ 	ol_ath_generic_softc_handle scn;
+ 	struct pktlog_dev_t *pl_dev;
++	struct ctl_table local_ctl = *ctl;
+ 
+ 	mutex_lock(&proc_mutex);
+ 	scn = (ol_ath_generic_softc_handle) ctl->extra1;
+@@ -229,11 +230,11 @@ qdf_sysctl_decl(ath_sysctl_pktlog_enable, ctl, write, filp, buffer, lenp, ppos)
+ 		return -ENODEV;
+ 	}
+ 
+-	ctl->data = &enable;
+-	ctl->maxlen = sizeof(enable);
++	local_ctl.data = &enable;
++	local_ctl.maxlen = sizeof(enable);
+ 
+ 	if (write) {
+-		ret = QDF_SYSCTL_PROC_DOINTVEC(ctl, write, filp, buffer,
++		ret = QDF_SYSCTL_PROC_DOINTVEC(&local_ctl, write, filp, buffer,
+ 					       lenp, ppos);
+ 		if (ret == 0) {
+ 			ret = pl_dev->pl_funcs->pktlog_enable(
+@@ -245,16 +246,13 @@ qdf_sysctl_decl(ath_sysctl_pktlog_enable, ctl, write, filp, buffer, lenp, ppos)
+ 				  "Line:%d %s:proc_dointvec failed reason %d",
+ 				   __LINE__, __func__, ret);
+ 	} else {
+-		ret = QDF_SYSCTL_PROC_DOINTVEC(ctl, write, filp, buffer,
++		ret = QDF_SYSCTL_PROC_DOINTVEC(&local_ctl, write, filp, buffer,
+ 					       lenp, ppos);
+ 		if (ret)
+ 			QDF_TRACE(QDF_MODULE_ID_SYS, QDF_TRACE_LEVEL_DEBUG,
+ 				  "Line:%d %s:proc_dointvec failed reason %d",
+ 				   __LINE__, __func__, ret);
+ 	}
+-
+-	ctl->data = NULL;
+-	ctl->maxlen = 0;
+ 	mutex_unlock(&proc_mutex);
+ 
+ 	return ret;
+@@ -272,6 +270,7 @@ qdf_sysctl_decl(ath_sysctl_pktlog_size, ctl, write, filp, buffer, lenp, ppos)
+ 	int ret, size;
+ 	ol_ath_generic_softc_handle scn;
+ 	struct pktlog_dev_t *pl_dev;
++	struct ctl_table local_ctl = *ctl;
+ 
+ 	mutex_lock(&proc_mutex);
+ 	scn = (ol_ath_generic_softc_handle) ctl->extra1;
+@@ -292,23 +291,21 @@ qdf_sysctl_decl(ath_sysctl_pktlog_size, ctl, write, filp, buffer, lenp, ppos)
+ 		return -ENODEV;
+ 	}
+ 
+-	ctl->data = &size;
+-	ctl->maxlen = sizeof(size);
++	local_ctl.data = &size;
++	local_ctl.maxlen = sizeof(size);
+ 
+ 	if (write) {
+-		ret = QDF_SYSCTL_PROC_DOINTVEC(ctl, write, filp, buffer,
++		ret = QDF_SYSCTL_PROC_DOINTVEC(&local_ctl, write, filp, buffer,
+ 					       lenp, ppos);
+-		if (ret == 0)
++		if (ret == 0) {
+ 			ret = pl_dev->pl_funcs->pktlog_setsize(
+ 					(struct hif_opaque_softc *)scn, size);
++		}
+ 	} else {
+ 		size = get_pktlog_bufsize(pl_dev);
+-		ret = QDF_SYSCTL_PROC_DOINTVEC(ctl, write, filp, buffer,
++		ret = QDF_SYSCTL_PROC_DOINTVEC(&local_ctl, write, filp, buffer,
+ 					       lenp, ppos);
+ 	}
+-
+-	ctl->data = NULL;
+-	ctl->maxlen = 0;
+ 	mutex_unlock(&proc_mutex);
+ 
+ 	return ret;
+@@ -335,77 +332,68 @@ static int pktlog_sysctl_register(struct hif_opaque_softc *scn)
+ 	 * pktlog
+ 	 * /proc/sys/PKTLOG_PROC_DIR/<adapter>/size for changing the buffer size
+ 	 */
++	char path[128];
++	snprintf(path, sizeof(path), "%s/%s", PKTLOG_PROC_DIR, proc_name);
+ 	memset(pl_info_lnx->sysctls, 0, sizeof(pl_info_lnx->sysctls));
+-	pl_info_lnx->sysctls[0].procname = PKTLOG_PROC_DIR;
+-	pl_info_lnx->sysctls[0].mode = PKTLOG_PROCSYS_DIR_PERM;
+-	pl_info_lnx->sysctls[0].child = &pl_info_lnx->sysctls[2];
+-
+-	/* [1] is NULL terminator */
+-	pl_info_lnx->sysctls[2].procname = proc_name;
+-	pl_info_lnx->sysctls[2].mode = PKTLOG_PROCSYS_DIR_PERM;
+-	pl_info_lnx->sysctls[2].child = &pl_info_lnx->sysctls[4];
+ 
+-	/* [3] is NULL terminator */
+-	pl_info_lnx->sysctls[4].procname = "enable";
++	pl_info_lnx->sysctls[0].procname = "enable";
++	pl_info_lnx->sysctls[0].mode = PKTLOG_PROCSYS_PERM;
++	pl_info_lnx->sysctls[0].proc_handler = ath_sysctl_pktlog_enable;
++	pl_info_lnx->sysctls[0].extra1 = scn;
++
++	pl_info_lnx->sysctls[1].procname = "size";
++	pl_info_lnx->sysctls[1].mode = PKTLOG_PROCSYS_PERM;
++	pl_info_lnx->sysctls[1].proc_handler = ath_sysctl_pktlog_size;
++	pl_info_lnx->sysctls[1].extra1 = scn;
++
++	pl_info_lnx->sysctls[2].procname = "options";
++	pl_info_lnx->sysctls[2].mode = PKTLOG_PROCSYS_PERM;
++	pl_info_lnx->sysctls[2].proc_handler = proc_dointvec;
++	pl_info_lnx->sysctls[2].data = &pl_info_lnx->info.options;
++	pl_info_lnx->sysctls[2].maxlen = sizeof(pl_info_lnx->info.options);
++
++	pl_info_lnx->sysctls[3].procname = "sack_thr";
++	pl_info_lnx->sysctls[3].mode = PKTLOG_PROCSYS_PERM;
++	pl_info_lnx->sysctls[3].proc_handler = proc_dointvec;
++	pl_info_lnx->sysctls[3].data = &pl_info_lnx->info.sack_thr;
++	pl_info_lnx->sysctls[3].maxlen = sizeof(pl_info_lnx->info.sack_thr);
++
++	pl_info_lnx->sysctls[4].procname = "tail_length";
+ 	pl_info_lnx->sysctls[4].mode = PKTLOG_PROCSYS_PERM;
+-	pl_info_lnx->sysctls[4].proc_handler = ath_sysctl_pktlog_enable;
+-	pl_info_lnx->sysctls[4].extra1 = scn;
++	pl_info_lnx->sysctls[4].proc_handler = proc_dointvec;
++	pl_info_lnx->sysctls[4].data = &pl_info_lnx->info.tail_length;
++	pl_info_lnx->sysctls[4].maxlen = sizeof(pl_info_lnx->info.tail_length);
+ 
+-	pl_info_lnx->sysctls[5].procname = "size";
++	pl_info_lnx->sysctls[5].procname = "thruput_thresh";
+ 	pl_info_lnx->sysctls[5].mode = PKTLOG_PROCSYS_PERM;
+-	pl_info_lnx->sysctls[5].proc_handler = ath_sysctl_pktlog_size;
+-	pl_info_lnx->sysctls[5].extra1 = scn;
++	pl_info_lnx->sysctls[5].proc_handler = proc_dointvec;
++	pl_info_lnx->sysctls[5].data = &pl_info_lnx->info.thruput_thresh;
++	pl_info_lnx->sysctls[5].maxlen =
++		sizeof(pl_info_lnx->info.thruput_thresh);
+ 
+-	pl_info_lnx->sysctls[6].procname = "options";
++	pl_info_lnx->sysctls[6].procname = "phyerr_thresh";
+ 	pl_info_lnx->sysctls[6].mode = PKTLOG_PROCSYS_PERM;
+ 	pl_info_lnx->sysctls[6].proc_handler = proc_dointvec;
+-	pl_info_lnx->sysctls[6].data = &pl_info_lnx->info.options;
+-	pl_info_lnx->sysctls[6].maxlen = sizeof(pl_info_lnx->info.options);
++	pl_info_lnx->sysctls[6].data = &pl_info_lnx->info.phyerr_thresh;
++	pl_info_lnx->sysctls[6].maxlen =
++		sizeof(pl_info_lnx->info.phyerr_thresh);
+ 
+-	pl_info_lnx->sysctls[7].procname = "sack_thr";
++	pl_info_lnx->sysctls[7].procname = "per_thresh";
+ 	pl_info_lnx->sysctls[7].mode = PKTLOG_PROCSYS_PERM;
+ 	pl_info_lnx->sysctls[7].proc_handler = proc_dointvec;
+-	pl_info_lnx->sysctls[7].data = &pl_info_lnx->info.sack_thr;
+-	pl_info_lnx->sysctls[7].maxlen = sizeof(pl_info_lnx->info.sack_thr);
++	pl_info_lnx->sysctls[7].data = &pl_info_lnx->info.per_thresh;
++	pl_info_lnx->sysctls[7].maxlen = sizeof(pl_info_lnx->info.per_thresh);
+ 
+-	pl_info_lnx->sysctls[8].procname = "tail_length";
++	pl_info_lnx->sysctls[8].procname = "trigger_interval";
+ 	pl_info_lnx->sysctls[8].mode = PKTLOG_PROCSYS_PERM;
+ 	pl_info_lnx->sysctls[8].proc_handler = proc_dointvec;
+-	pl_info_lnx->sysctls[8].data = &pl_info_lnx->info.tail_length;
+-	pl_info_lnx->sysctls[8].maxlen = sizeof(pl_info_lnx->info.tail_length);
+-
+-	pl_info_lnx->sysctls[9].procname = "thruput_thresh";
+-	pl_info_lnx->sysctls[9].mode = PKTLOG_PROCSYS_PERM;
+-	pl_info_lnx->sysctls[9].proc_handler = proc_dointvec;
+-	pl_info_lnx->sysctls[9].data = &pl_info_lnx->info.thruput_thresh;
+-	pl_info_lnx->sysctls[9].maxlen =
+-		sizeof(pl_info_lnx->info.thruput_thresh);
+-
+-	pl_info_lnx->sysctls[10].procname = "phyerr_thresh";
+-	pl_info_lnx->sysctls[10].mode = PKTLOG_PROCSYS_PERM;
+-	pl_info_lnx->sysctls[10].proc_handler = proc_dointvec;
+-	pl_info_lnx->sysctls[10].data = &pl_info_lnx->info.phyerr_thresh;
+-	pl_info_lnx->sysctls[10].maxlen =
+-		sizeof(pl_info_lnx->info.phyerr_thresh);
+-
+-	pl_info_lnx->sysctls[11].procname = "per_thresh";
+-	pl_info_lnx->sysctls[11].mode = PKTLOG_PROCSYS_PERM;
+-	pl_info_lnx->sysctls[11].proc_handler = proc_dointvec;
+-	pl_info_lnx->sysctls[11].data = &pl_info_lnx->info.per_thresh;
+-	pl_info_lnx->sysctls[11].maxlen = sizeof(pl_info_lnx->info.per_thresh);
+-
+-	pl_info_lnx->sysctls[12].procname = "trigger_interval";
+-	pl_info_lnx->sysctls[12].mode = PKTLOG_PROCSYS_PERM;
+-	pl_info_lnx->sysctls[12].proc_handler = proc_dointvec;
+-	pl_info_lnx->sysctls[12].data = &pl_info_lnx->info.trigger_interval;
+-	pl_info_lnx->sysctls[12].maxlen =
++	pl_info_lnx->sysctls[8].data = &pl_info_lnx->info.trigger_interval;
++	pl_info_lnx->sysctls[8].maxlen =
+ 		sizeof(pl_info_lnx->info.trigger_interval);
+-	/* [13] is NULL terminator */
++	/* [9] is NULL terminator */
+ 
+-	/* and register everything */
+-	/* register_sysctl_table changed from 2.6.21 onwards */
+ 	pl_info_lnx->sysctl_header =
+-		register_sysctl_table(pl_info_lnx->sysctls);
++		register_sysctl_sz(path, pl_info_lnx->sysctls, 9);
+ 
+ 	if (!pl_info_lnx->sysctl_header) {
+ 		qdf_nofl_info("%s: failed to register sysctls!", proc_name);
+diff --git a/tree/qca-wifi-host-cmn/wmi/src/wmi_unified.c b/tree/qca-wifi-host-cmn/wmi/src/wmi_unified.c
+index a74c5aa..6d793d0 100644
+--- a/tree/qca-wifi-host-cmn/wmi/src/wmi_unified.c
++++ b/tree/qca-wifi-host-cmn/wmi/src/wmi_unified.c
+@@ -2579,6 +2579,9 @@ static void wmi_process_control_rx(struct wmi_unified *wmi_handle,
+ 	} else if (exec_ctx == WMI_RX_TASKLET_CTX) {
+ 		wmi_process_fw_event(wmi_handle, evt_buf);
+ 	} else if (exec_ctx == WMI_RX_SERIALIZER_CTX) {
++		/* tapas: Wi-Fi 1 -- when the roam sync reaches the host, for the early peer maps */
++		if (id == wmi_handle->wmi_events[wmi_roam_synch_event_id])
++			wmi_err("tapas: WMI roam sync event in, to the scheduler thread");
+ 		wmi_process_fw_event_sched_thread_ctx(wmi_handle, evt_buf);
+ 	} else if (exec_ctx == WMI_RX_DIAG_WORK_CTX) {
+ 		wmi_process_rx_diag_event_worker_thread_ctx(wmi_handle,
+diff --git a/tree/qcacld-3.0/components/ipa/core/src/wlan_ipa_core.c b/tree/qcacld-3.0/components/ipa/core/src/wlan_ipa_core.c
+index 7a77ab6..be379c4 100644
+--- a/tree/qcacld-3.0/components/ipa/core/src/wlan_ipa_core.c
++++ b/tree/qcacld-3.0/components/ipa/core/src/wlan_ipa_core.c
+@@ -2313,7 +2313,7 @@ static QDF_STATUS wlan_ipa_send_msg(qdf_netdev_t net_dev,
+ 		return QDF_STATUS_E_NOMEM;
+ 
+ 	QDF_IPA_SET_META_MSG_TYPE(&meta, type);
+-	strlcpy(QDF_IPA_WLAN_MSG_NAME(msg), net_dev->name, IPA_RESOURCE_NAME_MAX);
++	strscpy(QDF_IPA_WLAN_MSG_NAME(msg), net_dev->name, IPA_RESOURCE_NAME_MAX);
+ 	qdf_mem_copy(QDF_IPA_WLAN_MSG_MAC_ADDR(msg), mac_addr, QDF_NET_ETH_LEN);
+ 
+ 	ipa_debug("%s: Evt: %d", QDF_IPA_WLAN_MSG_NAME(msg), QDF_IPA_MSG_META_MSG_TYPE(&meta));
+@@ -2896,7 +2896,7 @@ static QDF_STATUS __wlan_ipa_wlan_evt(qdf_netdev_t net_dev, uint8_t device_mode,
+ 		if (!msg_ex)
+ 			return QDF_STATUS_E_NOMEM;
+ 
+-		strlcpy(msg_ex->name, net_dev->name,
++		strscpy(msg_ex->name, net_dev->name,
+ 			IPA_RESOURCE_NAME_MAX);
+ 		msg_ex->num_of_attribs = 1;
+ 		msg_ex->attribs[0].attrib_type = WLAN_HDR_ATTRIB_MAC_ADDR;
+@@ -3016,7 +3016,7 @@ static QDF_STATUS __wlan_ipa_wlan_evt(qdf_netdev_t net_dev, uint8_t device_mode,
+ 		return QDF_STATUS_E_NOMEM;
+ 
+ 	QDF_IPA_SET_META_MSG_TYPE(&meta, type);
+-	strlcpy(QDF_IPA_WLAN_MSG_NAME(msg), net_dev->name,
++	strscpy(QDF_IPA_WLAN_MSG_NAME(msg), net_dev->name,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	qdf_mem_copy(QDF_IPA_WLAN_MSG_MAC_ADDR(msg), mac_addr, QDF_NET_ETH_LEN);
+ 
+diff --git a/tree/qcacld-3.0/core/dp/txrx/ol_txrx_ipa.c b/tree/qcacld-3.0/core/dp/txrx/ol_txrx_ipa.c
+index 3431050..a427dbc 100644
+--- a/tree/qcacld-3.0/core/dp/txrx/ol_txrx_ipa.c
++++ b/tree/qcacld-3.0/core/dp/txrx/ol_txrx_ipa.c
+@@ -1333,7 +1333,7 @@ static QDF_STATUS ol_txrx_ipa_remove_header(char *name)
+ 	qdf_ipa_ioc_del_hdr_t *ipa_hdr;
+ 
+ 	qdf_mem_zero(&hdrlookup, sizeof(hdrlookup));
+-	strlcpy(hdrlookup.name, name, sizeof(hdrlookup.name));
++	strscpy(hdrlookup.name, name, sizeof(hdrlookup.name));
+ 	ret = qdf_ipa_get_hdr(&hdrlookup);
+ 	if (ret) {
+ 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_DEBUG,
+@@ -1551,7 +1551,7 @@ static int ol_txrx_ipa_register_interface(char *ifname,
+ 			IPA_CLIENT_WLAN1_CONS;
+ 	QDF_IPA_IOC_TX_INTF_PROP_ALT_DST_PIPE(&tx_prop[IPA_IP_v4]) =
+ 			cons_client;
+-	strlcpy(QDF_IPA_IOC_TX_INTF_PROP_HDR_NAME(&tx_prop[IPA_IP_v4]),
++	strscpy(QDF_IPA_IOC_TX_INTF_PROP_HDR_NAME(&tx_prop[IPA_IP_v4]),
+ 		ipv4_hdr_name, IPA_RESOURCE_NAME_MAX);
+ 	tx_intf.num_props++;
+ 
+@@ -1563,7 +1563,7 @@ static int ol_txrx_ipa_register_interface(char *ifname,
+ 			IPA_CLIENT_WLAN1_CONS;
+ 		QDF_IPA_IOC_TX_INTF_PROP_ALT_DST_PIPE(&tx_prop[IPA_IP_v6]) =
+ 			cons_client;
+-		strlcpy(QDF_IPA_IOC_TX_INTF_PROP_HDR_NAME(&tx_prop[IPA_IP_v6]),
++		strscpy(QDF_IPA_IOC_TX_INTF_PROP_HDR_NAME(&tx_prop[IPA_IP_v6]),
+ 			ipv6_hdr_name, IPA_RESOURCE_NAME_MAX);
+ 		tx_intf.num_props++;
+ 	}
+diff --git a/tree/qcacld-3.0/core/dp/txrx3.0/dp_txrx.h b/tree/qcacld-3.0/core/dp/txrx3.0/dp_txrx.h
+index 6fbd680..28c2c70 100644
+--- a/tree/qcacld-3.0/core/dp/txrx3.0/dp_txrx.h
++++ b/tree/qcacld-3.0/core/dp/txrx3.0/dp_txrx.h
+@@ -20,6 +20,7 @@
+ #ifndef _DP_TXRX_H
+ #define _DP_TXRX_H
+ 
++#include <net/gro.h>
+ #include <wlan_objmgr_psoc_obj.h>
+ #include <dp_rx_thread.h>
+ #include <qdf_trace.h>
+@@ -68,10 +69,10 @@ static inline void dp_rx_napi_gro_flush(struct napi_struct *napi,
+ 		if (flush_code != DP_RX_GRO_LOW_TPUT_FLUSH)
+ 			napi_gro_flush(napi, false);
+ 
+-		if (napi->rx_count) {
+-			netif_receive_skb_list(&napi->rx_list);
+-			qdf_init_list_head(&napi->rx_list);
+-			napi->rx_count = 0;
++		if (napi->gro.rx_count) {
++			netif_receive_skb_list(&napi->gro.rx_list);
++			qdf_init_list_head(&napi->gro.rx_list);
++			napi->gro.rx_count = 0;
+ 		}
+ 	}
+ }
+diff --git a/tree/qcacld-3.0/core/hdd/inc/wlan_hdd_misc.h b/tree/qcacld-3.0/core/hdd/inc/wlan_hdd_misc.h
+index fd3cdf6..2ca6877 100644
+--- a/tree/qcacld-3.0/core/hdd/inc/wlan_hdd_misc.h
++++ b/tree/qcacld-3.0/core/hdd/inc/wlan_hdd_misc.h
+@@ -42,11 +42,7 @@
+ #endif
+ 
+ #ifdef MSM_PLATFORM
+-#ifndef OPLUS_BUG_STABILITY
+ #define WLAN_INI_FILE              "wlan/qca_cld/" PREFIX "WCNSS_qcom_cfg.ini"
+-#else /* OPLUS_BUG_STABILITY */
+-#define WLAN_INI_FILE              "wlan/WCNSS_qcom_cfg.ini"
+-#endif /* OPLUS_BUG_STABILITY */
+ #define WLAN_MAC_FILE              "wlan/qca_cld/" PREFIX "wlan_mac.bin"
+ #else
+ #define WLAN_INI_FILE              "wlan/" PREFIX "qcom_cfg.ini"
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
+index c7932b7..15ca72b 100755
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -24964,7 +24964,16 @@ static int _wlan_hdd_cfg80211_tx_control_port(struct wiphy *wiphy,
+ 	return errno;
+ }
+ 
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0) || \
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0))
++/* tapas: 7.3 passes the cookie by value. */
++static int wlan_hdd_cfg80211_tx_control_port(struct wiphy *wiphy,
++					     struct net_device *dev,
++					     const u8 *buf,
++					     size_t len,
++					     const u8 *dest, const __be16 proto,
++					     bool unencrypted, int link_id,
++					     u64 cookie)
++#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0) || \
+ 	defined(CFG80211_TX_CONTROL_PORT_LINK_SUPPORT))
+ static int wlan_hdd_cfg80211_tx_control_port(struct wiphy *wiphy,
+ 					     struct net_device *dev,
+@@ -25065,40 +25074,220 @@ bool wlan_hdd_cfg80211_rx_control_port(struct net_device *dev,
+  * @key_mgmt_set_pmk = Set pmk key management
+  * @update_connect_params = Update connect params
+  */
++/*
++ * tapas: the cfg80211 ops whose types changed between 6.12 and 6.18 (diff of the two GKI headers):
++ * keys and stations take the wireless_dev, wiphy parameters / TX power / antennas a radio index,
++ * TX power a link id, remain-on-channel an rx address, link reconfiguration one request struct.
++ * kCFI traps an op called through a pointer of another type, so each is a wrapper of the 6.18 type
++ * around the release's own (6.12-form) function. Every interface this driver registers has a
++ * net_device; a wdev without one is refused.
++ */
++static int tapas_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++			int link_id, u8 key_index, bool pairwise,
++			const u8 *mac_addr, struct key_params *params)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_add_key(wiphy, wdev->netdev, link_id,
++					 key_index, pairwise, mac_addr, params);
++}
++
++static int tapas_get_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++			int link_id, u8 key_index, bool pairwise,
++			const u8 *mac_addr, void *cookie,
++			void (*callback)(void *cookie, struct key_params *))
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_get_key(wiphy, wdev->netdev, link_id,
++					 key_index, pairwise, mac_addr,
++					 cookie, callback);
++}
++
++static int tapas_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++			int link_id, u8 key_index, bool pairwise,
++			const u8 *mac_addr)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_del_key(wiphy, wdev->netdev, link_id,
++					 key_index, pairwise, mac_addr);
++}
++
++static int tapas_set_default_mgmt_key(struct wiphy *wiphy,
++				     struct wireless_dev *wdev,
++				     int link_id, u8 key_index)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_set_default_mgmt_key(wiphy, wdev->netdev, link_id,
++					     key_index);
++}
++
++static int tapas_set_default_beacon_key(struct wiphy *wiphy,
++				       struct wireless_dev *wdev,
++				       int link_id, u8 key_index)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_set_default_beacon_key(wiphy, wdev->netdev,
++							link_id, key_index);
++}
++
++static int tapas_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			    const u8 *mac, struct station_parameters *params)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_add_station(wiphy, wdev->netdev, mac, params);
++}
++
++static int tapas_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			    struct station_del_parameters *params)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_del_station(wiphy, wdev->netdev, params);
++}
++
++static int tapas_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			       const u8 *mac, struct station_parameters *params)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_change_station(wiphy, wdev->netdev, mac, params);
++}
++
++static int tapas_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			    const u8 *mac, struct station_info *sinfo)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_get_station(wiphy, wdev->netdev, mac, sinfo);
++}
++
++static int tapas_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			     int idx, u8 *mac, struct station_info *sinfo)
++{
++	if (!wdev->netdev)
++		return -EOPNOTSUPP;
++	return wlan_hdd_cfg80211_dump_station(wiphy, wdev->netdev, idx, mac,
++					      sinfo);
++}
++
++static int tapas_set_wiphy_params(struct wiphy *wiphy, int radio_idx,
++				 u32 changed)
++{
++	return wlan_hdd_cfg80211_set_wiphy_params(wiphy, changed);
++}
++
++static int tapas_set_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
++			     int radio_idx, enum nl80211_tx_power_setting type,
++			     int mbm)
++{
++	return wlan_hdd_cfg80211_set_txpower(wiphy, wdev, type, mbm);
++}
++
++static int tapas_get_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
++			     int radio_idx, unsigned int link_id, int *dbm)
++{
++	return wlan_hdd_cfg80211_get_txpower(wiphy, wdev, dbm);
++}
++
++static int tapas_change_beacon(struct wiphy *wiphy, struct net_device *dev,
++			      struct cfg80211_ap_update *info)
++{
++	return wlan_hdd_cfg80211_change_beacon(wiphy, dev, info ? &info->beacon : NULL);
++}
++
++#ifdef FEATURE_WLAN_TDLS
++static int tapas_tdls_mgmt(struct wiphy *wiphy, struct net_device *dev,
++			  const u8 *peer, int link_id,
++			  u8 action_code, u8 dialog_token, u16 status_code,
++			  u32 peer_capability, bool initiator,
++			  const u8 *buf, size_t len)
++{
++	return wlan_hdd_cfg80211_tdls_mgmt(wiphy, dev, peer, action_code,
++					   dialog_token, status_code,
++					   peer_capability, initiator,
++					   buf, len);
++}
++#endif
++
++#ifdef FEATURE_MONITOR_MODE_SUPPORT
++static int tapas_set_monitor_channel(struct wiphy *wiphy, struct net_device *dev,
++				    struct cfg80211_chan_def *chandef)
++{
++	return wlan_hdd_cfg80211_set_mon_ch(wiphy, chandef);
++}
++#endif
++
++static int tapas_remain_on_channel(struct wiphy *wiphy,
++				  struct wireless_dev *wdev,
++				  struct ieee80211_channel *chan,
++				  unsigned int duration, u64 *cookie,
++				  const u8 *rx_addr)
++{
++	return wlan_hdd_cfg80211_remain_on_channel(wiphy, wdev, chan, duration,
++						   cookie);
++}
++
++static int tapas_set_antenna(struct wiphy *wiphy, int radio_idx,
++			    u32 tx_ant, u32 rx_ant)
++{
++	return wlan_hdd_cfg80211_set_chainmask(wiphy, tx_ant, rx_ant);
++}
++
++static int tapas_get_antenna(struct wiphy *wiphy, int radio_idx,
++			    u32 *tx_ant, u32 *rx_ant)
++{
++	return wlan_hdd_cfg80211_get_chainmask(wiphy, tx_ant, rx_ant);
++}
++
++#if defined(WLAN_FEATURE_11BE_MLO) && \
++defined(CFG80211_SETUP_LINK_RECONFIG_SUPPORT)
++static int tapas_assoc_ml_reconf(struct wiphy *wiphy, struct net_device *dev,
++				struct cfg80211_ml_reconf_req *req)
++{
++	return wlan_hdd_cfg80211_setup_link_reconfig(wiphy, dev, req->add_links,
++						     req->rem_links);
++}
++#endif
++
+ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+ 	.add_virtual_intf = wlan_hdd_add_virtual_intf,
+ 	.del_virtual_intf = wlan_hdd_del_virtual_intf,
+ 	.change_virtual_intf = wlan_hdd_cfg80211_change_iface,
+-	.change_station = wlan_hdd_change_station,
++	.change_station = tapas_change_station,
+ 	.start_ap = wlan_hdd_cfg80211_start_ap,
+-	.change_beacon = wlan_hdd_cfg80211_change_beacon,
++	.change_beacon = tapas_change_beacon,
+ 	.stop_ap = wlan_hdd_cfg80211_stop_ap,
+ 	.change_bss = wlan_hdd_cfg80211_change_bss,
+-	.add_key = wlan_hdd_cfg80211_add_key,
+-	.get_key = wlan_hdd_cfg80211_get_key,
+-	.del_key = wlan_hdd_cfg80211_del_key,
++	.add_key = tapas_add_key,
++	.get_key = tapas_get_key,
++	.del_key = tapas_del_key,
+ 	.set_default_key = wlan_hdd_cfg80211_set_default_key,
+ 	.scan = wlan_hdd_cfg80211_scan,
+ 	.connect = wlan_hdd_cfg80211_connect,
+ 	.disconnect = wlan_hdd_cfg80211_disconnect,
+-	.set_wiphy_params = wlan_hdd_cfg80211_set_wiphy_params,
+-	.set_tx_power = wlan_hdd_cfg80211_set_txpower,
+-	.get_tx_power = wlan_hdd_cfg80211_get_txpower,
+-	.remain_on_channel = wlan_hdd_cfg80211_remain_on_channel,
++	.set_wiphy_params = tapas_set_wiphy_params,
++	.set_tx_power = tapas_set_tx_power,
++	.get_tx_power = tapas_get_tx_power,
++	.remain_on_channel = tapas_remain_on_channel,
+ 	.cancel_remain_on_channel = wlan_hdd_cfg80211_cancel_remain_on_channel,
+ 	.mgmt_tx = wlan_hdd_mgmt_tx,
+ 	.mgmt_tx_cancel_wait = wlan_hdd_cfg80211_mgmt_tx_cancel_wait,
+-	.set_default_mgmt_key = wlan_hdd_set_default_mgmt_key,
++	.set_default_mgmt_key = tapas_set_default_mgmt_key,
+ #if defined (CFG80211_BIGTK_CONFIGURATION_SUPPORT) || \
+ 	    (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0))
+-	.set_default_beacon_key = wlan_hdd_cfg80211_set_default_beacon_key,
++	.set_default_beacon_key = tapas_set_default_beacon_key,
+ #endif
+ 	.set_txq_params = wlan_hdd_set_txq_params,
+-	.dump_station = wlan_hdd_cfg80211_dump_station,
+-	.get_station = wlan_hdd_cfg80211_get_station,
++	.dump_station = tapas_dump_station,
++	.get_station = tapas_get_station,
+ 	.set_power_mgmt = wlan_hdd_cfg80211_set_power_mgmt,
+-	.del_station = wlan_hdd_cfg80211_del_station,
+-	.add_station = wlan_hdd_cfg80211_add_station,
++	.del_station = tapas_del_station,
++	.add_station = tapas_add_station,
+ 	.set_pmksa = wlan_hdd_cfg80211_set_pmksa,
+ 	.del_pmksa = wlan_hdd_cfg80211_del_pmksa,
+ 	.flush_pmksa = wlan_hdd_cfg80211_flush_pmksa,
+@@ -25110,7 +25299,7 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+ 	.update_owe_info = wlan_hdd_cfg80211_update_owe_info,
+ #endif
+ #ifdef FEATURE_WLAN_TDLS
+-	.tdls_mgmt = wlan_hdd_cfg80211_tdls_mgmt,
++	.tdls_mgmt = tapas_tdls_mgmt,
+ 	.tdls_oper = wlan_hdd_cfg80211_tdls_oper,
+ #endif
+ #ifdef WLAN_FEATURE_GTK_OFFLOAD
+@@ -25134,7 +25323,7 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+ 	.channel_switch = wlan_hdd_cfg80211_channel_switch,
+ #endif
+ #ifdef FEATURE_MONITOR_MODE_SUPPORT
+-	.set_monitor_channel = wlan_hdd_cfg80211_set_mon_ch,
++	.set_monitor_channel = tapas_set_monitor_channel,
+ #endif
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) || \
+ 	defined(CFG80211_ABORT_SCAN)
+@@ -25157,8 +25346,8 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
+ 	.del_nan_func = wlan_hdd_cfg80211_del_nan_func,
+ 	.nan_change_conf = wlan_hdd_cfg80211_nan_change_conf,
+ #endif
+-	.set_antenna = wlan_hdd_cfg80211_set_chainmask,
+-	.get_antenna = wlan_hdd_cfg80211_get_chainmask,
++	.set_antenna = tapas_set_antenna,
++	.get_antenna = tapas_get_antenna,
+ 	.get_channel = wlan_hdd_cfg80211_get_channel,
+ 	.set_bitrate_mask = wlan_hdd_cfg80211_set_bitrate_mask,
+ 	.tx_control_port = wlan_hdd_cfg80211_tx_control_port,
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cm_connect.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cm_connect.c
+index f9ed486..c2babf2 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cm_connect.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_cm_connect.c
+@@ -1724,7 +1724,7 @@ QDF_STATUS hdd_cm_ft_preauth_complete(struct wlan_objmgr_vdev *vdev,
+ 		return QDF_STATUS_E_NOMEM;
+ 
+ 	/* need to send the RIC IEs first */
+-	str_len = strlcpy(buff, "RIC=", IW_CUSTOM_MAX);
++	str_len = strscpy(buff, "RIC=", IW_CUSTOM_MAX);
+ 	if (rsp->ric_ies_length &&
+ 	    (rsp->ric_ies_length <= (IW_CUSTOM_MAX - str_len))) {
+ 		qdf_mem_copy(&buff[str_len], rsp->ric_ies,
+@@ -1738,7 +1738,7 @@ QDF_STATUS hdd_cm_ft_preauth_complete(struct wlan_objmgr_vdev *vdev,
+ 
+ 	/* need to provide the Auth Resp */
+ 	qdf_mem_zero(buff, IW_CUSTOM_MAX);
+-	str_len = strlcpy(buff, "AUTH=", IW_CUSTOM_MAX);
++	str_len = strscpy(buff, "AUTH=", IW_CUSTOM_MAX);
+ 	hdd_cm_get_ft_preauth_response(vdev, rsp, &buff[str_len],
+ 				       (IW_CUSTOM_MAX - str_len),
+ 				       &auth_resp_len);
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_csr.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_csr.c
+index f3ceb75..030ec85 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_csr.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_csr.c
+@@ -320,7 +320,7 @@ void wlan_hdd_debugfs_csr_init(struct hdd_adapter *adapter)
+ 
+ 	csr = &adapter->csr_file[HDD_DEBUFS_FILE_ID_OFFLOAD_INFO];
+ 	if (!csr->entry) {
+-		strlcpy(csr->name, "offload_info", max_len);
++		strscpy(csr->name, "offload_info", max_len);
+ 		csr->id = HDD_DEBUFS_FILE_ID_OFFLOAD_INFO;
+ 		csr->buf_max_size = DEBUGFS_OFFLOAD_INFO_BUF_SIZE;
+ 		csr->entry = debugfs_create_file(csr->name, 0444,
+@@ -332,7 +332,7 @@ void wlan_hdd_debugfs_csr_init(struct hdd_adapter *adapter)
+ 
+ 	csr = &adapter->csr_file[HDD_DEBUFS_FILE_ID_ROAM_SCAN_STATS_INFO];
+ 	if (!csr->entry) {
+-		strlcpy(csr->name, "roam_stats", max_len);
++		strscpy(csr->name, "roam_stats", max_len);
+ 		csr->id = HDD_DEBUFS_FILE_ID_ROAM_SCAN_STATS_INFO;
+ 		csr->buf_max_size = DEBUGFS_ROAM_SCAN_STATS_INFO_BUF_SIZE;
+ 		csr->entry = debugfs_create_file(csr->name, 0444,
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_offload.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_offload.c
+index f5fda9e..702bf5b 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_offload.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_debugfs_offload.c
+@@ -294,9 +294,9 @@ wlan_hdd_ns_offload_info_debugfs(struct hdd_context *hdd_ctx,
+ 
+ 		if (info.target_ipv6_addr_ac_type[i] ==
+ 		    PMO_IPV6_ADDR_AC_TYPE)
+-			strlcpy(cast_string, "(ANY CAST)", 12);
++			strscpy(cast_string, "(ANY CAST)", 12);
+ 		else
+-			strlcpy(cast_string, "(UNI CAST)", 12);
++			strscpy(cast_string, "(UNI CAST)", 12);
+ 
+ 		ret = scnprintf(buf + length, buf_avail_len - length,
+ 				"%u. %s %s and scope is: %s\n",
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
+index 60dc65a..86ab6f5 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_hostapd.c
+@@ -2657,7 +2657,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_event *sap_event,
+ 							  event->staMac.bytes);
+ 
+ 			if (notify_new_sta)
+-				cfg80211_new_sta(dev,
++				cfg80211_new_sta(dev->ieee80211_ptr,
+ 						 (const u8 *)&event->
+ 						 staMac.bytes[0],
+ 						 sta_info, GFP_KERNEL);
+@@ -2821,7 +2821,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_event *sap_event,
+ 		 */
+ 		if ((adapter->device_mode != QDF_P2P_GO_MODE) ||
+ 		     (!cds_is_driver_recovering())) {
+-			cfg80211_del_sta(dev,
++			cfg80211_del_sta(dev->ieee80211_ptr,
+ 					 (const u8 *)&sta_addr.bytes[0],
+ 					 GFP_KERNEL);
+ 			hdd_debug("indicate sta deletion event");
+@@ -4290,7 +4290,7 @@ struct hdd_adapter *hdd_wlan_create_ap_dev(struct hdd_context *hdd_ctx,
+ 		(int)policy_mgr_get_concurrency_mode(hdd_ctx->psoc));
+ 
+ 	/* Init the net_device structure */
+-	strlcpy(dev->name, (const char *)iface_name, IFNAMSIZ);
++	strscpy(dev->name, (const char *)iface_name, IFNAMSIZ);
+ 
+ 	hdd_set_ap_ops(dev);
+ 
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_lpass.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_lpass.c
+index 141adbf..2e9fccc 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_lpass.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_lpass.c
+@@ -198,12 +198,12 @@ static int wlan_hdd_gen_wlan_version_pack(struct wlan_version_data *data,
+ 	}
+ 
+ 	data->chip_id = chip_id;
+-	strlcpy(data->chip_name, chip_name, WLAN_SVC_MAX_STR_LEN);
++	strscpy(data->chip_name, chip_name, WLAN_SVC_MAX_STR_LEN);
+ 	if (strncmp(chip_name, "Unknown", 7))
+-		strlcpy(data->chip_from, "Qualcomm", WLAN_SVC_MAX_STR_LEN);
++		strscpy(data->chip_from, "Qualcomm", WLAN_SVC_MAX_STR_LEN);
+ 	else
+-		strlcpy(data->chip_from, "Unknown", WLAN_SVC_MAX_STR_LEN);
+-	strlcpy(data->host_version, QWLAN_VERSIONSTR, WLAN_SVC_MAX_STR_LEN);
++		strscpy(data->chip_from, "Unknown", WLAN_SVC_MAX_STR_LEN);
++	strscpy(data->host_version, QWLAN_VERSIONSTR, WLAN_SVC_MAX_STR_LEN);
+ 	scnprintf(data->fw_version, WLAN_SVC_MAX_STR_LEN, "%d.%d.%d.%d",
+ 		  (fw_version & 0xf0000000) >> 28,
+ 		  (fw_version & 0xf000000) >> 24,
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_main.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+index e60bbeb..bddb387 100755
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+@@ -6345,7 +6345,7 @@ hdd_alloc_station_adapter(struct hdd_context *hdd_ctx, tSirMacAddr mac_addr,
+ 	qdf_atomic_init(&adapter->cache_sta_count);
+ 
+ 	/* Init the net_device structure */
+-	strlcpy(dev->name, name, IFNAMSIZ);
++	strscpy(dev->name, name, IFNAMSIZ);
+ 
+ 	qdf_net_update_net_device_dev_addr(dev, mac_addr, sizeof(tSirMacAddr));
+ 	qdf_mem_copy(adapter->mac_addr.bytes, mac_addr, sizeof(tSirMacAddr));
+@@ -9131,7 +9131,7 @@ static void hdd_delete_sta(struct hdd_adapter *adapter)
+ 
+ 	hdd_debug("[SSR] send restart supplicant");
+ 	/* event supplicant to restart */
+-	cfg80211_del_sta(adapter->dev,
++	cfg80211_del_sta(adapter->dev->ieee80211_ptr,
+ 			 (const u8 *)&bcast_mac.bytes[0],
+ 			 GFP_KERNEL);
+ }
+@@ -17791,6 +17791,10 @@ void hdd_init_start_completion(void)
+ 	INIT_COMPLETION(wlan_start_comp);
+ }
+ 
++#ifndef WLAN_CTRL_NAME
++#define WLAN_CTRL_NAME "wlan"
++#endif
++
+ #ifdef WLAN_CTRL_NAME
+ static unsigned int dev_num = 1;
+ static struct cdev wlan_hdd_state_cdev;
+@@ -18028,7 +18032,7 @@ static int  wlan_hdd_state_ctrl_param_create(void)
+ 	}
+ 	wlan_hdd_state_major = MAJOR(device);
+ 
+-	class = class_create(THIS_MODULE, WLAN_CTRL_NAME);
++	class = class_create(WLAN_CTRL_NAME);
+ 	if (IS_ERR(class)) {
+ 		pr_err("wlan_hdd_state class_create error");
+ 		goto class_err;
+@@ -20892,6 +20896,8 @@ module_init(hdd_module_init);
+ module_exit(hdd_module_exit);
+ 
+ MODULE_LICENSE("Dual BSD/GPL");
++/* tapas: qdf_crypto.c uses crypto_cipher_*, exported in this namespace */
++MODULE_IMPORT_NS("CRYPTO_INTERNAL");
+ MODULE_AUTHOR("Qualcomm Atheros, Inc.");
+ MODULE_DESCRIPTION("WLAN HOST DEVICE DRIVER");
+ 
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_oemdata.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_oemdata.c
+index 696756d..d498051 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_oemdata.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_oemdata.c
+@@ -87,7 +87,7 @@ static int populate_oem_data_cap(struct hdd_adapter *adapter,
+ 	if (!chan_freq_list)
+ 		return -ENOMEM;
+ 
+-	strlcpy(data_cap->oem_target_signature, OEM_TARGET_SIGNATURE,
++	strscpy(data_cap->oem_target_signature, OEM_TARGET_SIGNATURE,
+ 		OEM_TARGET_SIGNATURE_LEN);
+ 	data_cap->oem_target_type = hdd_ctx->target_type;
+ 	data_cap->oem_fw_version = hdd_ctx->target_fw_version;
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_sysfs.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_sysfs.c
+index 9e8a27a..e232132 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_sysfs.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_sysfs.c
+@@ -113,7 +113,7 @@ hdd_sysfs_validate_and_copy_buf(char *dest_buf, size_t dest_buf_size,
+ 	 * is not needed. Doing this extra copy operation just to ensure
+ 	 * the local buf is properly null-terminated.
+ 	 */
+-	strlcpy(dest_buf, source_buf, dest_buf_size);
++	strscpy(dest_buf, source_buf, dest_buf_size);
+ 	/* default 'echo' cmd takes new line character to here */
+ 	if (dest_buf[source_buf_size - 1] == '\n')
+ 		dest_buf[source_buf_size - 1] = '\0';
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c
+index 94cfeee..f4ad85d 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_tx_rx.c
+@@ -2826,7 +2826,7 @@ static void wlan_hdd_update_txq_timestamp(struct net_device *dev)
+ 		 */
+ 		if (!hdd_netdev_queue_is_locked(txq)) {
+ 			if (__netif_tx_trylock(txq)) {
+-				txq_trans_update(txq);
++				txq_trans_update(dev, txq);
+ 				__netif_tx_unlock(txq);
+ 			}
+ 		}
+@@ -3347,7 +3347,7 @@ void hdd_send_rps_ind(struct hdd_adapter *adapter)
+ 			  i, rps_data.cpu_map_list[i]);
+ 	}
+ 
+-	strlcpy(rps_data.ifname, adapter->dev->name,
++	strscpy(rps_data.ifname, adapter->dev->name,
+ 			sizeof(rps_data.ifname));
+ 	wlan_hdd_send_svc_nlink_msg(hdd_ctxt->radio_index,
+ 				WLAN_SVC_RPS_ENABLE_IND,
+@@ -3393,7 +3393,7 @@ void hdd_send_rps_disable_ind(struct hdd_adapter *adapter)
+ 
+ 	qdf_mem_zero(&rps_data.cpu_map_list, sizeof(rps_data.cpu_map_list));
+ 
+-	strlcpy(rps_data.ifname, adapter->dev->name, sizeof(rps_data.ifname));
++	strscpy(rps_data.ifname, adapter->dev->name, sizeof(rps_data.ifname));
+ 	wlan_hdd_send_svc_nlink_msg(hdd_ctxt->radio_index,
+ 				    WLAN_SVC_RPS_ENABLE_IND,
+ 				    &rps_data, sizeof(rps_data));
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wext.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wext.c
+index e2340e0..e8617c9 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wext.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wext.c
+@@ -3278,7 +3278,7 @@ static void wlan_get_wlm_stats_cb(void *cookie, const char *data)
+ 		return;
+ 	}
+ 	priv = osif_request_priv(request);
+-	strlcpy(priv, data, WE_MAX_STR_LEN);
++	strscpy(priv, data, WE_MAX_STR_LEN);
+ 	osif_request_complete(request);
+ 	osif_request_put(request);
+ }
+@@ -3318,7 +3318,7 @@ static int wlan_get_wlm_stats(struct hdd_adapter *adapter, uint32_t bitmask,
+ 		goto cleanup;
+ 	}
+ 	priv = osif_request_priv(request);
+-	strlcpy(response, priv, params.priv_size);
++	strscpy(response, priv, params.priv_size);
+ 
+ cleanup:
+ 	osif_request_put(request);
+diff --git a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wmm.c b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wmm.c
+index f3ddba5..93348ce 100644
+--- a/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wmm.c
++++ b/tree/qcacld-3.0/core/hdd/src/wlan_hdd_wmm.c
+@@ -1934,11 +1934,7 @@ void hdd_wmm_classify_pkt(struct hdd_adapter *adapter,
+ 	 */
+ 	hdd_check_and_upgrade_udp_qos(adapter, skb, user_pri);
+ 
+-#ifdef CONFIG_ANDROID_KABI_RESERVE
+-	if ((skb->android_kabi_reserved2 & TX_STREAM_ACCELERATE_FLAG) == TX_STREAM_ACCELERATE_FLAG) {
+-		*user_pri = SME_QOS_WMM_UP_VO;
+-	}
+-#endif
++/* tapas: android_kabi_reserved2 not in 6.18 sk_buff */
+ 
+ #ifdef HDD_WMM_DEBUG
+ 	hdd_debug("tos is %d, dscp is %d, up is %d", tos, dscp, *user_pri);
+diff --git a/tree/qcacld-3.0/core/mac/src/sys/legacy/src/platform/src/sys_wrapper.c b/tree/qcacld-3.0/core/mac/src/sys/legacy/src/platform/src/sys_wrapper.c
+index 144d262..5f74f2d 100644
+--- a/tree/qcacld-3.0/core/mac/src/sys/legacy/src/platform/src/sys_wrapper.c
++++ b/tree/qcacld-3.0/core/mac/src/sys/legacy/src/platform/src/sys_wrapper.c
+@@ -292,7 +292,7 @@ uint32_t tx_timer_create_intern_debug(void *pMacGlobal,
+ 
+ #ifdef WLAN_DEBUG
+ 	/* Store the timer name */
+-	strlcpy(timer_ptr->timerName, name_ptr, sizeof(timer_ptr->timerName));
++	strscpy(timer_ptr->timerName, name_ptr, sizeof(timer_ptr->timerName));
+ #endif /* Store the timer name, for Debug build only */
+ 
+ 	status =
+@@ -352,7 +352,7 @@ uint32_t tx_timer_create_intern(void *pMacGlobal, TX_TIMER *timer_ptr,
+ 
+ #ifdef WLAN_DEBUG
+ 	/* Store the timer name */
+-	strlcpy(timer_ptr->timerName, name_ptr, sizeof(timer_ptr->timerName));
++	strscpy(timer_ptr->timerName, name_ptr, sizeof(timer_ptr->timerName));
+ #endif /* Store the timer name, for Debug build only */
+ 
+ 	status = qdf_mc_timer_init(&timer_ptr->qdf_timer, QDF_TIMER_TYPE_SW,
+diff --git a/tree/qcacld-3.0/core/pld/src/pld_common.c b/tree/qcacld-3.0/core/pld/src/pld_common.c
+index b008627..d8da8e0 100644
+--- a/tree/qcacld-3.0/core/pld/src/pld_common.c
++++ b/tree/qcacld-3.0/core/pld/src/pld_common.c
+@@ -593,19 +593,19 @@ void pld_get_default_fw_files(struct pld_fw_files *pfw_files)
+ {
+ 	memset(pfw_files, 0, sizeof(*pfw_files));
+ 
+-	strlcpy(pfw_files->image_file, PREFIX PLD_IMAGE_FILE,
++	strscpy(pfw_files->image_file, PREFIX PLD_IMAGE_FILE,
+ 		PLD_MAX_FILE_NAME);
+-	strlcpy(pfw_files->board_data, PREFIX PLD_BOARD_DATA_FILE,
++	strscpy(pfw_files->board_data, PREFIX PLD_BOARD_DATA_FILE,
+ 		PLD_MAX_FILE_NAME);
+-	strlcpy(pfw_files->otp_data, PREFIX PLD_OTP_FILE,
++	strscpy(pfw_files->otp_data, PREFIX PLD_OTP_FILE,
+ 		PLD_MAX_FILE_NAME);
+-	strlcpy(pfw_files->utf_file, PREFIX PLD_UTF_FIRMWARE_FILE,
++	strscpy(pfw_files->utf_file, PREFIX PLD_UTF_FIRMWARE_FILE,
+ 		PLD_MAX_FILE_NAME);
+-	strlcpy(pfw_files->utf_board_data, PREFIX PLD_BOARD_DATA_FILE,
++	strscpy(pfw_files->utf_board_data, PREFIX PLD_BOARD_DATA_FILE,
+ 		PLD_MAX_FILE_NAME);
+-	strlcpy(pfw_files->epping_file, PREFIX PLD_EPPING_FILE,
++	strscpy(pfw_files->epping_file, PREFIX PLD_EPPING_FILE,
+ 		PLD_MAX_FILE_NAME);
+-	strlcpy(pfw_files->setup_file, PREFIX PLD_SETUP_FILE,
++	strscpy(pfw_files->setup_file, PREFIX PLD_SETUP_FILE,
+ 		PLD_MAX_FILE_NAME);
+ }
+ 
+diff --git a/tree/qcacld-3.0/core/pld/src/pld_ipci.c b/tree/qcacld-3.0/core/pld/src/pld_ipci.c
+index 430d9f4..291caa8 100644
+--- a/tree/qcacld-3.0/core/pld/src/pld_ipci.c
++++ b/tree/qcacld-3.0/core/pld/src/pld_ipci.c
+@@ -636,9 +636,9 @@ int pld_ipci_get_soc_info(struct device *dev, struct pld_soc_info *info)
+ 	info->board_id = icnss_info.board_id;
+ 	info->soc_id = icnss_info.soc_id;
+ 	info->fw_version = icnss_info.fw_version;
+-	strlcpy(info->fw_build_timestamp, icnss_info.fw_build_timestamp,
++	strscpy(info->fw_build_timestamp, icnss_info.fw_build_timestamp,
+ 		sizeof(info->fw_build_timestamp));
+-	strlcpy(info->fw_build_id, icnss_info.fw_build_id,
++	strscpy(info->fw_build_id, icnss_info.fw_build_id,
+ 		sizeof(info->fw_build_id));
+ 
+ 	return 0;
+diff --git a/tree/qcacld-3.0/core/pld/src/pld_pcie.c b/tree/qcacld-3.0/core/pld/src/pld_pcie.c
+index edf0034..aed628c 100644
+--- a/tree/qcacld-3.0/core/pld/src/pld_pcie.c
++++ b/tree/qcacld-3.0/core/pld/src/pld_pcie.c
+@@ -969,7 +969,7 @@ int pld_pcie_get_soc_info(struct device *dev, struct pld_soc_info *info)
+ 	info->board_id = cnss_info.board_id;
+ 	info->soc_id = cnss_info.soc_id;
+ 	info->fw_version = cnss_info.fw_version;
+-	strlcpy(info->fw_build_timestamp, cnss_info.fw_build_timestamp,
++	strscpy(info->fw_build_timestamp, cnss_info.fw_build_timestamp,
+ 		sizeof(info->fw_build_timestamp));
+ 	info->device_version.family_number =
+ 		cnss_info.device_version.family_number;
+@@ -983,7 +983,7 @@ int pld_pcie_get_soc_info(struct device *dev, struct pld_soc_info *info)
+ 		info->dev_mem_info[i].start = cnss_info.dev_mem_info[i].start;
+ 		info->dev_mem_info[i].size = cnss_info.dev_mem_info[i].size;
+ 	}
+-	strlcpy(info->fw_build_id, cnss_info.fw_build_id,
++	strscpy(info->fw_build_id, cnss_info.fw_build_id,
+ 		sizeof(info->fw_build_id));
+ 
+ 	return 0;
+diff --git a/tree/qcacld-3.0/core/pld/src/pld_pcie_fw_sim.c b/tree/qcacld-3.0/core/pld/src/pld_pcie_fw_sim.c
+index 3282935..bc706bc 100644
+--- a/tree/qcacld-3.0/core/pld/src/pld_pcie_fw_sim.c
++++ b/tree/qcacld-3.0/core/pld/src/pld_pcie_fw_sim.c
+@@ -722,7 +722,7 @@ int pld_pcie_fw_sim_get_soc_info(struct device *dev, struct pld_soc_info *info)
+ 	info->board_id = cnss_info.board_id;
+ 	info->soc_id = cnss_info.soc_id;
+ 	info->fw_version = cnss_info.fw_version;
+-	strlcpy(info->fw_build_timestamp, cnss_info.fw_build_timestamp,
++	strscpy(info->fw_build_timestamp, cnss_info.fw_build_timestamp,
+ 		sizeof(info->fw_build_timestamp));
+ 	info->device_version.family_number =
+ 		cnss_info.device_version.family_number;
+diff --git a/tree/qcacld-3.0/core/pld/src/pld_snoc.c b/tree/qcacld-3.0/core/pld/src/pld_snoc.c
+index dcdde4d..813342e 100644
+--- a/tree/qcacld-3.0/core/pld/src/pld_snoc.c
++++ b/tree/qcacld-3.0/core/pld/src/pld_snoc.c
+@@ -539,7 +539,7 @@ int pld_snoc_get_soc_info(struct device *dev, struct pld_soc_info *info)
+ 	info->board_id = icnss_info.board_id;
+ 	info->soc_id = icnss_info.soc_id;
+ 	info->fw_version = icnss_info.fw_version;
+-	strlcpy(info->fw_build_timestamp, icnss_info.fw_build_timestamp,
++	strscpy(info->fw_build_timestamp, icnss_info.fw_build_timestamp,
+ 		sizeof(info->fw_build_timestamp));
+ 
+ 	return 0;
+diff --git a/tree/qcacld-3.0/uapi/linux/dbglog_common.h b/tree/qcacld-3.0/uapi/linux/dbglog_common.h
+index 75c2d5e..4d92c1f 100644
+--- a/tree/qcacld-3.0/uapi/linux/dbglog_common.h
++++ b/tree/qcacld-3.0/uapi/linux/dbglog_common.h
+@@ -92,7 +92,7 @@ struct wlan_diag_data {
+ 	unsigned int word0;             /* type, length */
+ 	unsigned int target_time;
+ 	unsigned int code;              /* Diag log or event Code */
+-	uint8_t payload[0];
++	uint8_t payload[];
+ };
+ 
+ struct dbglog_slot {
+@@ -101,7 +101,7 @@ struct dbglog_slot {
+ 	unsigned int length;
+ 	unsigned int dropped;
+ 	/* max ATH6KL_FWLOG_PAYLOAD_SIZE bytes */
+-	uint8_t payload[0];
++	uint8_t payload[];
+ } __packed;
+ 
+ typedef struct event_report_s {
+diff --git a/tree/utils/sigma-dut/ap.c b/tree/utils/sigma-dut/ap.c
+index f2cf79f..373841c 100644
+--- a/tree/utils/sigma-dut/ap.c
++++ b/tree/utils/sigma-dut/ap.c
+@@ -197,7 +197,7 @@ int get_hwaddr(const char *ifname, unsigned char *hwaddr)
+ 	if (s < 0)
+ 		return -1;
+ 	memset(&ifr, 0, sizeof(ifr));
+-	strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++	strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 	if (ioctl(s, SIOCGIFHWADDR, &ifr) < 0) {
+ 		perror("ioctl");
+ 		close(s);
+@@ -1284,7 +1284,7 @@ static enum sigma_cmd_result cmd_ap_set_wireless(struct sigma_dut *dut,
+ 
+ 		if (strlen(val) >= sizeof(token))
+ 			return INVALID_SEND_STATUS;
+-		strlcpy(token, val, sizeof(token));
++		strscpy(token, val, sizeof(token));
+ 		result = strtok_r(token, ";", &saveptr);
+ 		if (!result) {
+ 			send_resp(dut, conn, SIGMA_ERROR,
+@@ -2545,7 +2545,7 @@ static enum sigma_cmd_result cmd_ap_set_security(struct sigma_dut *dut,
+ 			if (strlen(val) >
+ 			    sizeof(dut->ap_tag_passphrase[wlan_tag - 2]) - 1)
+ 				return -1;
+-			strlcpy(dut->ap_tag_passphrase[wlan_tag - 2], val,
++			strscpy(dut->ap_tag_passphrase[wlan_tag - 2], val,
+ 				sizeof(dut->ap_tag_passphrase[wlan_tag - 2]));
+ 		}
+ 
+@@ -2856,7 +2856,7 @@ static enum sigma_cmd_result cmd_ap_set_security(struct sigma_dut *dut,
+ 	if (val) {
+ 		if (strlen(val) != 64)
+ 			return -1;
+-		strlcpy(dut->ap_psk, val, sizeof(dut->ap_psk));
++		strscpy(dut->ap_psk, val, sizeof(dut->ap_psk));
+ 	}
+ 
+ 	if (dut->program == PROGRAM_OCE && dut->dev_role == DEVROLE_STA_CFON)
+@@ -4089,7 +4089,7 @@ static int owrt_ap_config_vap(struct sigma_dut *dut)
+ 
+ 				memset(&ifr, 0, sizeof(ifr));
+ 				ifname = "br-lan";
+-				strlcpy(ifr.ifr_name, ifname,
++				strscpy(ifr.ifr_name, ifname,
+ 					sizeof(ifr.ifr_name));
+ 				if (ioctl(s, SIOCGIFADDR, &ifr) < 0) {
+ 					perror("ioctl");
+@@ -4779,7 +4779,7 @@ static int owrt_ap_config_vap_anqp(struct sigma_dut *dut)
+ 
+ 	memset(&ifr, 0, sizeof(ifr));
+ 	ifname = "ath0";
+-	strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++	strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 	if (ioctl(s, SIOCGIFHWADDR, &ifr) < 0) {
+ 		perror("ioctl");
+ 		close(s);
+@@ -4789,7 +4789,7 @@ static int owrt_ap_config_vap_anqp(struct sigma_dut *dut)
+ 
+ 	memset(&ifr, 0, sizeof(ifr));
+ 	ifname = "ath01";
+-	strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++	strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 	if (ioctl(s, SIOCGIFHWADDR, &ifr) < 0) {
+ 		perror("ioctl");
+ 		close(s);
+@@ -10678,7 +10678,7 @@ static enum sigma_cmd_result cmd_ap_reset_default(struct sigma_dut *dut,
+ 
+ 		dut->ap_key_mgmt = AP_WPA2_PSK;
+ 		dut->ap_cipher = AP_GCMP_128;
+-		strlcpy(dut->ap_passphrase, passphrase,
++		strscpy(dut->ap_passphrase, passphrase,
+ 			sizeof(dut->ap_passphrase));
+ 		sigma_dut_print(dut, DUT_MSG_DEBUG,
+ 				"60G WPS: configure secure AP with random passphrase");
+@@ -10920,7 +10920,7 @@ static int ap_inject_frame(struct sigma_dut *dut, struct sigma_conn *conn,
+ 	if (s < 0)
+ 		return -1;
+ 	memset(&ifr, 0, sizeof(ifr));
+-	strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++	strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 	if (ioctl(s, SIOCGIFHWADDR, &ifr) < 0) {
+ 		perror("ioctl");
+ 		close(s);
+@@ -11792,7 +11792,7 @@ static enum sigma_cmd_result cmd_ap_get_mac_address(struct sigma_dut *dut,
+ 	if (s < 0)
+ 		return -1;
+ 	memset(&ifr, 0, sizeof(ifr));
+-	strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++	strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 	if (ioctl(s, SIOCGIFHWADDR, &ifr) < 0) {
+ 		perror("ioctl");
+ 		close(s);
+@@ -12093,7 +12093,7 @@ static enum sigma_cmd_result cmd_ap_set_hs2(struct sigma_dut *dut,
+ 				  "errorCode,PLMN_MCC too long");
+ 			return 0;
+ 		}
+-		strlcpy(mcc, val, sizeof(mcc));
++		strscpy(mcc, val, sizeof(mcc));
+ 		start = mcc;
+ 		while ((end = strchr(start, ';'))) {
+ 			/* process all except the last */
+@@ -12137,7 +12137,7 @@ static enum sigma_cmd_result cmd_ap_set_hs2(struct sigma_dut *dut,
+ 				  "errorCode,PLMN_MNC too long");
+ 			return 0;
+ 		}
+-		strlcpy(mnc, val, sizeof(mnc));
++		strscpy(mnc, val, sizeof(mnc));
+ 		start = mnc;
+ 		while ((end = strchr(start, ';'))) {
+ 			*end = '\0';
+@@ -12269,7 +12269,7 @@ static enum sigma_cmd_result cmd_ap_set_hs2(struct sigma_dut *dut,
+ 	val = get_param(cmd, "OSU_SSID");
+ 	if (val) {
+ 		if (strlen(val) > 0 && strlen(val) <= 32) {
+-			strlcpy(dut->ap_osu_ssid, val,
++			strscpy(dut->ap_osu_ssid, val,
+ 				sizeof(dut->ap_osu_ssid));
+ 			sigma_dut_print(dut, DUT_MSG_INFO,
+ 					"ap_osu_ssid %s",
+@@ -12516,10 +12516,10 @@ static enum sigma_cmd_result cmd_ap_wps_enter_pin(struct sigma_dut *dut,
+ 	sigma_dut_print(dut, DUT_MSG_DEBUG,
+ 			"Authorize a client to join with WPS PIN %s", pin);
+ 
+-	strlcpy(wps_pin, pin, sizeof(wps_pin));
++	strscpy(wps_pin, pin, sizeof(wps_pin));
+ 	/* we need to tolerate extra '-' characters entered */
+ 	str_remove_chars(wps_pin, '-');
+-	strlcpy(dut->wps_pin, wps_pin, sizeof(dut->wps_pin));
++	strscpy(dut->wps_pin, wps_pin, sizeof(dut->wps_pin));
+ 	dut->wps_method = WFA_CS_WPS_PIN_KEYPAD;
+ 
+ 	return 1;
+diff --git a/tree/utils/sigma-dut/basic.c b/tree/utils/sigma-dut/basic.c
+index f86e2ba..f936247 100644
+--- a/tree/utils/sigma-dut/basic.c
++++ b/tree/utils/sigma-dut/basic.c
+@@ -169,7 +169,7 @@ static enum sigma_cmd_result cmd_device_get_info(struct sigma_dut *dut,
+ 			drvinfo.cmd = ETHTOOL_GDRVINFO;
+ 
+ 			memset(&ifr, 0, sizeof(ifr));
+-			strlcpy(ifr.ifr_name, get_main_ifname(dut),
++			strscpy(ifr.ifr_name, get_main_ifname(dut),
+ 				sizeof(ifr.ifr_name));
+ 
+ 			fd = socket(AF_INET, SOCK_DGRAM, 0);
+@@ -179,7 +179,7 @@ static enum sigma_cmd_result cmd_device_get_info(struct sigma_dut *dut,
+ 			if (fd >= 0) {
+ 				ifr.ifr_data = (void *) &drvinfo;
+ 				if (ioctl(fd, SIOCETHTOOL, &ifr) == 0)
+-					strlcpy(host_fw_ver, drvinfo.fw_version,
++					strscpy(host_fw_ver, drvinfo.fw_version,
+ 						sizeof(host_fw_ver));
+ 				close(fd);
+ 			}
+diff --git a/tree/utils/sigma-dut/dev.c b/tree/utils/sigma-dut/dev.c
+index c86c9b8..53b0f37 100644
+--- a/tree/utils/sigma-dut/dev.c
++++ b/tree/utils/sigma-dut/dev.c
+@@ -84,7 +84,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 	int num_disconnected = 0;
+ 	int tod = -1;
+ 
+-	strlcpy(resp, "ServerCertTrustResult,Accepted", sizeof(resp));
++	strscpy(resp, "ServerCertTrustResult,Accepted", sizeof(resp));
+ 
+ 	if (strcasecmp(val, "Accept") != 0 && strcasecmp(val, "Reject") != 0) {
+ 		sigma_dut_print(dut, DUT_MSG_INFO,
+@@ -94,35 +94,35 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 
+ 	snprintf(buf, sizeof(buf), "%s/uosc-disabled", sigma_cert_path);
+ 	if (file_exists(buf)) {
+-		strlcpy(resp,
++		strscpy(resp,
+ 			"ServerCertTrustResult,OverrideNotAllowed,Reason,UOSC disabled on device",
+ 			sizeof(resp));
+ 		goto done;
+ 	}
+ 
+ 	if (!dut->server_cert_hash[0]) {
+-		strlcpy(resp,
++		strscpy(resp,
+ 			"ServerCertTrustResult,OverrideNotAllowed,Reason,No server certificate stored",
+ 			sizeof(resp));
+ 		goto done;
+ 	}
+ 
+ 	if (dut->sta_tod_policy) {
+-		strlcpy(resp,
++		strscpy(resp,
+ 			"ServerCertTrustResult,OverrideNotAllowed,Reason,TOD policy",
+ 			sizeof(resp));
+ 		goto done;
+ 	}
+ 
+ 	if (dut->server_cert_tod == 1) {
+-		strlcpy(resp,
++		strscpy(resp,
+ 			"ServerCertTrustResult,OverrideNotAllowed,Reason,TOD-STRICT policy in received server certificate",
+ 			sizeof(resp));
+ 		goto done;
+ 	}
+ 
+ 	if (strcasecmp(val, "Accept") != 0) {
+-		strlcpy(resp, "ServerCertTrustResult,Rejected", sizeof(resp));
++		strscpy(resp, "ServerCertTrustResult,Rejected", sizeof(resp));
+ 		goto done;
+ 	}
+ 
+@@ -130,7 +130,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 		 dut->server_cert_hash);
+ 	if (set_network_quoted(get_station_ifname(dut), dut->infra_network_id,
+ 			       "ca_cert", buf) < 0) {
+-		strlcpy(resp,
++		strscpy(resp,
+ 			"ServerCertTrustResult,OverrideNotAllowed,Reason,Could not configure server certificate hash for the network profile",
+ 			sizeof(resp));
+ 		goto done;
+@@ -140,7 +140,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 			"domain_match", "NULL") < 0 ||
+ 	    set_network(get_station_ifname(dut), dut->infra_network_id,
+ 			"domain_suffix_match", "NULL") < 0) {
+-		strlcpy(resp,
++		strscpy(resp,
+ 			"ServerCertTrustResult,OverrideNotAllowed,Reason,Could not clear domain matching rules",
+ 			sizeof(resp));
+ 		goto done;
+@@ -153,7 +153,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 				"network id %d on %s",
+ 				dut->infra_network_id,
+ 				get_station_ifname(dut));
+-		strlcpy(resp,
++		strscpy(resp,
+ 			"ServerCertTrustResult,Accepted,Result,Could not request reconnection",
+ 			sizeof(resp));
+ 		goto done;
+@@ -176,7 +176,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 
+ 		res = get_wpa_cli_events(dut, ctrl, events, buf, sizeof(buf));
+ 		if (res < 0) {
+-			strlcpy(resp,
++			strscpy(resp,
+ 				"ServerCertTrustResult,Accepted,Result,Association did not complete",
+ 				sizeof(resp));
+ 			goto done;
+@@ -204,7 +204,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 		}
+ 
+ 		if (strstr(buf, "CTRL-EVENT-EAP-TLS-CERT-ERROR")) {
+-			strlcpy(resp,
++			strscpy(resp,
+ 				"ServerCertTrustResult,Accepted,Result,TLS server certificate validation failed with updated profile",
+ 				sizeof(resp));
+ 			goto done;
+@@ -214,7 +214,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 			num_disconnected++;
+ 
+ 			if (num_disconnected > 2) {
+-				strlcpy(resp,
++				strscpy(resp,
+ 					"ServerCertTrustResult,Accepted,Result,Connection failed",
+ 					sizeof(resp));
+ 				goto done;
+@@ -228,7 +228,7 @@ static enum sigma_cmd_result sta_server_cert_trust(struct sigma_dut *dut,
+ 						dut->sta_tod_policy, tod);
+ 				dut->sta_tod_policy = tod;
+ 			}
+-			strlcpy(resp,
++			strscpy(resp,
+ 				"ServerCertTrustResult,Accepted,Result,Connected",
+ 				sizeof(resp));
+ 			break;
+@@ -571,7 +571,7 @@ enum sigma_cmd_result dev_start_test_log(struct sigma_dut *dut,
+ 		fclose(supp_log);
+ 	}
+ 
+-	strlcpy(dut->dev_start_test_runtime_id, val,
++	strscpy(dut->dev_start_test_runtime_id, val,
+ 		sizeof(dut->dev_start_test_runtime_id));
+ 	sigma_dut_print(dut, DUT_MSG_DEBUG, "Runtime_ID %s",
+ 			dut->dev_start_test_runtime_id);
+diff --git a/tree/utils/sigma-dut/dhcp.c b/tree/utils/sigma-dut/dhcp.c
+index 9ec5264..efc4459 100644
+--- a/tree/utils/sigma-dut/dhcp.c
++++ b/tree/utils/sigma-dut/dhcp.c
+@@ -88,7 +88,7 @@ static void * process_dhcp_ack(void *ptr)
+ 	protocol = UDP_PROTOCOL;
+ 	port_no = DHCP_SERVER_PORT;
+ 
+-	strlcpy(ifname, get_main_ifname(dut), sizeof(ifname));
++	strscpy(ifname, get_main_ifname(dut), sizeof(ifname));
+ 
+ 	/* gives the network mask for ifname essential for applying filter */
+ 	pcap_lookupnet(ifname, &pcap_netp, &pcap_maskp, pcap_err);
+@@ -170,7 +170,7 @@ static void * process_dhcp_ack(void *ptr)
+ 		}
+ 
+ 		ip.s_addr = dhcp->your_ip;
+-		strlcpy(your_ip, inet_ntoa(ip), sizeof(your_ip));
++		strscpy(your_ip, inet_ntoa(ip), sizeof(your_ip));
+ 
+ 		val = get_dhcp_option(dhcp->options, DHCP_OPT_SUBNET_MASK,
+ 				      option_len);
+@@ -181,7 +181,7 @@ static void * process_dhcp_ack(void *ptr)
+ 		}
+ 
+ 		memcpy(&(ip.s_addr), (val + 2), val[1]);
+-		strlcpy(mask, inet_ntoa(ip), sizeof(mask));
++		strscpy(mask, inet_ntoa(ip), sizeof(mask));
+ 
+ 		val = get_dhcp_option(dhcp->options, DHCP_OPT_ROUTER,
+ 				      option_len);
+@@ -191,7 +191,7 @@ static void * process_dhcp_ack(void *ptr)
+ 			continue;
+ 		}
+ 		memcpy(&(ip.s_addr), val + 2, val[1]);
+-		strlcpy(router, inet_ntoa(ip), sizeof(router));
++		strscpy(router, inet_ntoa(ip), sizeof(router));
+ 
+ 		sigma_dut_print(dut, DUT_MSG_DEBUG,
+ 				"OP: %d, your_ip: %s, netmask: %s, router: %s",
+diff --git a/tree/utils/sigma-dut/dpp.c b/tree/utils/sigma-dut/dpp.c
+index 6ba88b0..a967786 100644
+--- a/tree/utils/sigma-dut/dpp.c
++++ b/tree/utils/sigma-dut/dpp.c
+@@ -463,7 +463,7 @@ static int dpp_mdns_discover(struct sigma_dut *dut, enum dpp_mdns_role role,
+ 		memcpy(hash, bin, bin_len);
+ 		free(bin);
+ 	}
+-	strlcpy(addr, ipaddr, addr_size);
++	strscpy(addr, ipaddr, addr_size);
+ 
+ #ifdef ANDROID_MDNS
+ out:
+@@ -763,7 +763,7 @@ dpp_get_local_bootstrap(struct sigma_dut *dut, struct sigma_conn *conn,
+ 		/* Channel list override (CTT case) - space separated tuple(s)
+ 		 * of OperatingClass/Channel; convert to wpa_supplicant/hostapd
+ 		 * format: comma separated tuples */
+-		strlcpy(resp, chan_list, sizeof(resp));
++		strscpy(resp, chan_list, sizeof(resp));
+ 		for (pos = resp; *pos; pos++) {
+ 			if (*pos == ' ')
+ 				*pos = ',';
+@@ -1906,7 +1906,7 @@ static int dpp_pick_uri_curve(struct sigma_dut *dut, const char *ifname,
+ 	while (res) {
+ 		if (strcmp(res, "P-256") != 0) {
+ 			sigma_dut_print(dut, DUT_MSG_DEBUG, "Selected %s", res);
+-			strlcpy(buf, res, buflen);
++			strscpy(buf, res, buflen);
+ 			return 0;
+ 		}
+ 		res = strtok_r(NULL, ":", &saveptr);
+@@ -2619,7 +2619,7 @@ static enum sigma_cmd_result dpp_automatic_dpp(struct sigma_dut *dut,
+ 
+ 		chan_list = get_param(cmd, "DPPChannelList");
+ 		if (chan_list) {
+-			strlcpy(chan_list2, chan_list, sizeof(chan_list2));
++			strscpy(chan_list2, chan_list, sizeof(chan_list2));
+ 			for (pos = chan_list2; *pos; pos++) {
+ 				if (*pos == ' ')
+ 					*pos = ',';
+@@ -2627,7 +2627,7 @@ static enum sigma_cmd_result dpp_automatic_dpp(struct sigma_dut *dut,
+ 		}
+ 		alt_chan_list = get_param(cmd, "DPPNFCAltChannelList");
+ 		if (alt_chan_list) {
+-			strlcpy(alt_chan_list2, alt_chan_list,
++			strscpy(alt_chan_list2, alt_chan_list,
+ 				sizeof(alt_chan_list2));
+ 			for (pos = alt_chan_list2; *pos; pos++) {
+ 				if (*pos == ' ')
+diff --git a/tree/utils/sigma-dut/e_loop.c b/tree/utils/sigma-dut/e_loop.c
+index 756e731..f7ba07e 100644
+--- a/tree/utils/sigma-dut/e_loop.c
++++ b/tree/utils/sigma-dut/e_loop.c
+@@ -7,7 +7,7 @@
+ 
+ #include <stdlib.h>
+ #include <stdio.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <string.h>
+ #include <unistd.h>
+ #include <sys/wait.h>
+diff --git a/tree/utils/sigma-dut/ftm.c b/tree/utils/sigma-dut/ftm.c
+index 8a0b560..fb7be7a 100644
+--- a/tree/utils/sigma-dut/ftm.c
++++ b/tree/utils/sigma-dut/ftm.c
+@@ -720,7 +720,7 @@ lowi_cmd_sta_reset_ptksa_cache(struct sigma_dut *dut, struct sigma_conn *conn,
+ 			break;
+ 		pos++;
+ 
+-		strlcpy(bssid, pos, sizeof(bssid));
++		strscpy(bssid, pos, sizeof(bssid));
+ 		snprintf(req, sizeof(req), "PASN_DEAUTH bssid=%s", bssid);
+ 		wpa_command(intf, req);
+ 	}
+diff --git a/tree/utils/sigma-dut/miracast.c b/tree/utils/sigma-dut/miracast.c
+index 6302e98..d3892fa 100644
+--- a/tree/utils/sigma-dut/miracast.c
++++ b/tree/utils/sigma-dut/miracast.c
+@@ -127,7 +127,7 @@ static void get_modified_peer_mac_address(struct sigma_dut *dut)
+ 	}
+ 
+ 	peer++;
+-	strlcpy(dut->modified_peer_mac_address, peer,
++	strscpy(dut->modified_peer_mac_address, peer,
+ 		sizeof(dut->modified_peer_mac_address));
+ }
+ 
+@@ -175,7 +175,7 @@ static int get_peer_ip_p2p_go(struct sigma_dut *dut, char *ipaddr,
+ 			if (str1 == NULL)
+ 				break;
+ 
+-			strlcpy(dummy_macaddress, str1,
++			strscpy(dummy_macaddress, str1,
+ 				sizeof(dummy_macaddress));
+ 
+ 			/* Look for ip address */
+@@ -183,7 +183,7 @@ static int get_peer_ip_p2p_go(struct sigma_dut *dut, char *ipaddr,
+ 			if (str1 == NULL)
+ 				break;
+ 
+-			strlcpy(ipaddr,str1,32);
++			strscpy(ipaddr,str1,32);
+ 
+ 			sigma_dut_print(dut, DUT_MSG_INFO,
+ 					"Peer IP Address obtained and mac %s %s",
+@@ -241,7 +241,7 @@ static int get_peer_ip_p2p_client(struct sigma_dut *dut, char *ipAddr,
+ 		sigma_dut_print(dut, DUT_MSG_INFO, "Peer IP: %u", ipaddress);
+ 		if (strlen(ipaddr(serveraddr)) > 8) {
+ 			/* connected */
+-			strlcpy(ipAddr, ipaddr(serveraddr), 16);
++			strscpy(ipAddr, ipaddr(serveraddr), 16);
+ 			break;
+ 		}
+ 		sleep(1);
+@@ -319,7 +319,7 @@ static int get_p2p_connection_event(struct sigma_dut *dut,
+ 	*pos++ = '\0';
+ 	sigma_dut_print(dut, DUT_MSG_DEBUG, "Group interface %s", ifname);
+ 
+-	strlcpy(output_intf, ifname, size_output_intf);
++	strscpy(output_intf, ifname, size_output_intf);
+ 
+ 	mode_string = pos;
+ 	pos = strchr(mode_string, ' ');
+@@ -574,7 +574,7 @@ static void * auto_go_thread_entry(void *ptr)
+ 	}
+ 
+ 	peer++;
+-	strlcpy(macaddress, peer, sizeof(macaddress));
++	strscpy(macaddress, peer, sizeof(macaddress));
+ 	if (get_peer_ip_p2p_go(dut, peer_ip_address, 30) < 0) {
+ 		sigma_dut_print(dut, DUT_MSG_ERROR, "Could not get peer IP");
+ 		goto THR_EXIT;
+@@ -643,7 +643,7 @@ void miracast_start_autonomous_go(struct sigma_dut *dut,
+ 				  struct sigma_conn *conn,
+ 				  struct sigma_cmd *cmd, char *ifname)
+ {
+-	strlcpy(wfd_ifname, ifname, sizeof(wfd_ifname));
++	strscpy(wfd_ifname, ifname, sizeof(wfd_ifname));
+ 	(void) pthread_create(&dut->rtsp_thread_handle, NULL,
+ 			      auto_go_thread_entry, dut);
+ }
+@@ -759,7 +759,7 @@ int miracast_dev_exec_action(struct sigma_dut *dut, struct sigma_conn *conn,
+ 
+ 		sigma_dut_print(dut, DUT_MSG_DEBUG, "MDNS Instance Name = %s",
+ 				dut->mdns_instance_name);
+-		strlcpy(resp_buf, "InstanceName,", sizeof(resp_buf));
++		strscpy(resp_buf, "InstanceName,", sizeof(resp_buf));
+ 		strlcat(resp_buf + strlen(resp_buf), dut->mdns_instance_name,
+ 			sizeof(resp_buf) - strlen(resp_buf));
+ 		send_resp(dut, conn, SIGMA_COMPLETE, resp_buf);
+@@ -801,7 +801,7 @@ int miracast_preset_testparameters(struct sigma_dut *dut,
+ 
+ 	if (mdns_disc && mdns_role) {
+ 		if (strlen(string_resp))
+-			strlcpy(dut->mdns_instance_name, string_resp,
++			strscpy(dut->mdns_instance_name, string_resp,
+ 				sizeof(dut->mdns_instance_name));
+ 		else
+ 			dut->mdns_instance_name[0] = '\0';
+@@ -823,7 +823,7 @@ static int get_p2p_peers(struct sigma_dut *dut, char *respbuf, size_t bufsize)
+ 
+ 	if (wpa_command_resp(intf, "P2P_PEER FIRST", addr, 128) >= 0) {
+ 		addr[17] = '\0';
+-		strlcpy(respbuf, addr, bufsize);
++		strscpy(respbuf, addr, bufsize);
+ 		pos += strlen(respbuf);
+ 		ret = snprintf(cmd, sizeof(cmd), "P2P_PEER NEXT-%s", addr);
+ 		if (ret < 0 || ret >= sizeof(cmd))
+@@ -1052,7 +1052,7 @@ static enum sigma_cmd_result cmd_start_wfd_connection(struct sigma_dut *dut,
+ 
+ 	memset(buf_peer, 0, sizeof(buf_peer));
+ 	snprintf(command, sizeof(command), "P2P_PEER %s", peer_address);
+-	strlcpy(dut->peer_mac_address, peer_address,
++	strscpy(dut->peer_mac_address, peer_address,
+ 		sizeof(dut->peer_mac_address));
+ 	if (wpa_command_resp(intf, command, buf_peer, sizeof(buf_peer)) >= 0 &&
+ 	    strlen(buf_peer) != 0)
+@@ -1150,7 +1150,7 @@ static enum sigma_cmd_result cmd_start_wfd_connection(struct sigma_dut *dut,
+ 		return -1;
+ 	sigma_dut_print(dut, DUT_MSG_INFO, "p2p_dev_address %s",
+ 			p2p_dev_address);
+-	strlcpy(sig_resp_buf + strlen(sig_resp_buf), p2p_dev_address,
++	strscpy(sig_resp_buf + strlen(sig_resp_buf), p2p_dev_address,
+ 		sizeof(sig_resp_buf) - strlen(sig_resp_buf));
+ 
+ 	res = get_wpa_status(output_intf, "ssid", ssid, sizeof(ssid));
+@@ -1234,29 +1234,29 @@ static enum sigma_cmd_result cmd_connect_go_start_wfd(struct sigma_dut *dut,
+ 	case WFA_CS_WPS_PBC:
+ 		snprintf(cmd_buf + strlen(cmd_buf),
+ 			 sizeof(cmd_buf) - strlen(cmd_buf), " pbc");
+-		strlcpy(method, "pbc", sizeof(method));
++		strscpy(method, "pbc", sizeof(method));
+ 		break;
+ 	case WFA_CS_WPS_PIN_DISPLAY:
+ 		snprintf(cmd_buf + strlen(cmd_buf),
+ 			 sizeof(cmd_buf) - strlen(cmd_buf), " %s display",
+ 			 dut->wps_pin);
+-		strlcpy(method, "display", sizeof(method));
++		strscpy(method, "display", sizeof(method));
+ 		break;
+ 	case WFA_CS_WPS_PIN_LABEL:
+ 		snprintf(cmd_buf + strlen(cmd_buf),
+ 			 sizeof(cmd_buf) - strlen(cmd_buf), " pin label");
+-		strlcpy(method, "label", sizeof(method));
++		strscpy(method, "label", sizeof(method));
+ 		break;
+ 	case WFA_CS_WPS_PIN_KEYPAD:
+ 		snprintf(cmd_buf + strlen(cmd_buf),
+ 			 sizeof(cmd_buf) - strlen(cmd_buf), " %s keypad",
+ 			 dut->wps_pin);
+-		strlcpy(method, "keypad", sizeof(method));
++		strscpy(method, "keypad", sizeof(method));
+ 		break;
+ 	default: /* Configuring to PBC */
+ 		snprintf(cmd_buf + strlen(cmd_buf),
+ 			 sizeof(cmd_buf) - strlen(cmd_buf), " pbc");
+-		strlcpy(method, "pbc", sizeof(method));
++		strscpy(method, "pbc", sizeof(method));
+ 		break;
+ 	}
+ 	snprintf(cmd_buf + strlen(cmd_buf),
+diff --git a/tree/utils/sigma-dut/miracast.h b/tree/utils/sigma-dut/miracast.h
+index 6d1aab3..e6352fd 100644
+--- a/tree/utils/sigma-dut/miracast.h
++++ b/tree/utils/sigma-dut/miracast.h
+@@ -9,7 +9,7 @@
+ 
+ #include <stdlib.h>
+ #include <stdio.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <string.h>
+ #include <errno.h>
+ #include <unistd.h>
+diff --git a/tree/utils/sigma-dut/nan.c b/tree/utils/sigma-dut/nan.c
+index dd313f2..31fd112 100644
+--- a/tree/utils/sigma-dut/nan.c
++++ b/tree/utils/sigma-dut/nan.c
+@@ -861,10 +861,10 @@ static int sigma_nan_subscribe_request(struct sigma_dut *dut,
+ 	}
+ 
+ 	if (service_name) {
+-		strlcpy((char *) req.service_name, service_name,
++		strscpy((char *) req.service_name, service_name,
+ 			strlen(service_name) + 1);
+ 		req.service_name_len = strlen(service_name);
+-		strlcpy((char *) global_subscribe_service_name, service_name,
++		strscpy((char *) global_subscribe_service_name, service_name,
+ 			sizeof(global_subscribe_service_name));
+ 		global_subscribe_service_name_len =
+ 			strlen((char *) global_subscribe_service_name);
+@@ -1171,7 +1171,7 @@ static int sigma_nan_data_request(struct sigma_dut *dut,
+ 	sleep(4);
+ 
+ 	init_req.requestor_instance_id = global_match_handle;
+-	strlcpy((char *) init_req.ndp_iface, "nan0",
++	strscpy((char *) init_req.ndp_iface, "nan0",
+ 		sizeof(init_req.ndp_iface));
+ 
+ 	if (ndp_resp_mac) {
+@@ -1441,7 +1441,7 @@ static int sigma_nan_range_request(struct sigma_dut *dut,
+ 	req.ssiRequiredForMatchIndication = NAN_SSI_NOT_REQUIRED_IN_MATCH_IND;
+ 	req.subscribe_match_indicator = NAN_MATCH_ALG_MATCH_CONTINUOUS;
+ 	req.subscribe_count = 0;
+-	strlcpy((char *) req.service_name, DEFAULT_SVC,
++	strscpy((char *) req.service_name, DEFAULT_SVC,
+ 		NAN_MAX_SERVICE_NAME_LEN);
+ 	req.service_name_len = strlen((char *) req.service_name);
+ 
+@@ -1478,7 +1478,7 @@ static int sigma_nan_cancel_range(struct sigma_dut *dut,
+ 	req.publish_type = NAN_PUBLISH_TYPE_UNSOLICITED;
+ 	req.tx_type = NAN_TX_TYPE_BROADCAST;
+ 	req.publish_count = 0;
+-	strlcpy((char *) req.service_name, DEFAULT_SVC,
++	strscpy((char *) req.service_name, DEFAULT_SVC,
+ 		NAN_MAX_SERVICE_NAME_LEN);
+ 	req.service_name_len = strlen((char *) req.service_name);
+ 	req.publish_id = global_publish_id;
+@@ -1673,7 +1673,7 @@ int sigma_nan_pairing_setup(struct sigma_dut *dut, struct sigma_conn *conn,
+ 		sigma_dut_print(dut, DUT_MSG_INFO,
+ 				"Pairing request with unmatched peer");
+ 
+-	strlcpy(req.key_info.body.passphrase_info.passphrase,
++	strscpy(req.key_info.body.passphrase_info.passphrase,
+ 		dut->dev_info.password,
+ 		sizeof(req.key_info.body.passphrase_info.passphrase));
+ 
+@@ -1785,7 +1785,7 @@ void nan_event_pairing_request_indication(NanPairingRequestInd *event)
+ 
+ 	if (msg.nan_pairing_request_type == NAN_PAIRING_SETUP) {
+ 		msg.key_info.key_type = NAN_SECURITY_KEY_INPUT_PASSPHRASE;
+-		strlcpy(msg.key_info.body.passphrase_info.passphrase,
++		strscpy(msg.key_info.body.passphrase_info.passphrase,
+ 			global_dut->dev_info.password,
+ 			sizeof(msg.key_info.body.passphrase_info.passphrase));
+ 
+@@ -1982,10 +1982,10 @@ int sigma_nan_publish_request(struct sigma_dut *dut, struct sigma_conn *conn,
+ 	}
+ 
+ 	if (service_name) {
+-		strlcpy((char *) req.service_name, service_name,
++		strscpy((char *) req.service_name, service_name,
+ 			sizeof(req.service_name));
+ 		req.service_name_len = strlen((char *) req.service_name);
+-		strlcpy((char *) global_publish_service_name, service_name,
++		strscpy((char *) global_publish_service_name, service_name,
+ 			sizeof(global_publish_service_name));
+ 		global_publish_service_name_len =
+ 			strlen((char *) global_publish_service_name);
+@@ -2086,7 +2086,7 @@ int sigma_nan_publish_request(struct sigma_dut *dut, struct sigma_conn *conn,
+ 	}
+ 
+ 	if (service_name) {
+-		strlcpy((char *) req.service_name, service_name,
++		strscpy((char *) req.service_name, service_name,
+ 			strlen(service_name) + 1);
+ 		req.service_name_len = strlen(service_name);
+ 	}
+@@ -3491,13 +3491,13 @@ int nan_cmd_sta_exec_action(struct sigma_dut *dut, struct sigma_conn *conn,
+ 	}
+ 
+ 	if (pincode_bstrapmethod) {
+-		strlcpy(dut->dev_info.password, pincode_bstrapmethod,
++		strscpy(dut->dev_info.password, pincode_bstrapmethod,
+ 			sizeof(dut->dev_info.password));
+ 		dut->dev_info.password_valid = true;
+ 	}
+ 
+ 	if (passphrase_bstrapmethod) {
+-		strlcpy(dut->dev_info.password, passphrase_bstrapmethod,
++		strscpy(dut->dev_info.password, passphrase_bstrapmethod,
+ 			sizeof(dut->dev_info.password));
+ 		dut->dev_info.password_valid = true;
+ 	}
+diff --git a/tree/utils/sigma-dut/p2p.c b/tree/utils/sigma-dut/p2p.c
+index f79c1c2..f441c71 100644
+--- a/tree/utils/sigma-dut/p2p.c
++++ b/tree/utils/sigma-dut/p2p.c
+@@ -356,10 +356,10 @@ static int p2p_group_add(struct sigma_dut *dut, const char *ifname,
+ 	if (grp == NULL)
+ 		return -1;
+ 	memset(grp, 0, sizeof(*grp));
+-	strlcpy(grp->ifname, ifname, IFNAMSIZ);
++	strscpy(grp->ifname, ifname, IFNAMSIZ);
+ 	grp->go = go;
+-	strlcpy(grp->grpid, grpid, P2P_GRP_ID_LEN);
+-	strlcpy(grp->ssid, ssid, sizeof(grp->ssid));
++	strscpy(grp->grpid, grpid, P2P_GRP_ID_LEN);
++	strscpy(grp->ssid, ssid, sizeof(grp->ssid));
+ 
+ 	grp->next = dut->groups;
+ 	dut->groups = grp;
+@@ -416,7 +416,7 @@ static struct wfa_cs_p2p_group * p2p_group_get(struct sigma_dut *dut,
+ 		return NULL;
+ 	memcpy(go_dev_addr, grpid, pos - grpid);
+ 	go_dev_addr[pos - grpid] = '\0';
+-	strlcpy(ssid, pos + 1, sizeof(ssid));
++	strscpy(ssid, pos + 1, sizeof(ssid));
+ 	ssid[sizeof(ssid) - 1] = '\0';
+ 	printf("Trying to find suitable interface for group: go_dev_addr='%s' "
+ 	       "grpid='%s'\n", go_dev_addr, grpid);
+@@ -1683,7 +1683,7 @@ static enum sigma_cmd_result cmd_sta_wps_read_pin(struct sigma_dut *dut,
+ 	    get_wps_pin_from_mac(dut, addr, pin, sizeof(pin)) < 0) {
+ 		sigma_dut_print(dut, DUT_MSG_DEBUG,
+ 				"Failed to calculate PIN from MAC, use default");
+-		strlcpy(pin, "12345670", sizeof(pin));
++		strscpy(pin, "12345670", sizeof(pin));
+ 	}
+ 
+ 	if (grpid) {
+@@ -1700,7 +1700,7 @@ static enum sigma_cmd_result cmd_sta_wps_read_pin(struct sigma_dut *dut,
+ 		}
+ 	}
+ 
+-	strlcpy(dut->wps_pin, pin, sizeof(dut->wps_pin));
++	strscpy(dut->wps_pin, pin, sizeof(dut->wps_pin));
+ 	dut->wps_method = WFA_CS_WPS_PIN_DISPLAY;
+ done:
+ 	snprintf(resp, sizeof(resp), "PIN,%s", pin);
+@@ -1732,7 +1732,7 @@ static enum sigma_cmd_result cmd_sta_wps_read_label(struct sigma_dut *dut,
+ 		}
+ 	}
+ 
+-	strlcpy(dut->wps_pin, pin, sizeof(dut->wps_pin));
++	strscpy(dut->wps_pin, pin, sizeof(dut->wps_pin));
+ 	dut->wps_method = WFA_CS_WPS_PIN_LABEL;
+ 	snprintf(resp, sizeof(resp), "LABEL,%s", pin);
+ 	send_resp(dut, conn, SIGMA_COMPLETE, resp);
+@@ -1765,7 +1765,7 @@ static enum sigma_cmd_result cmd_sta_wps_enter_pin(struct sigma_dut *dut,
+ 		}
+ 	}
+ 
+-	strlcpy(dut->wps_pin, pin, sizeof(dut->wps_pin));
++	strscpy(dut->wps_pin, pin, sizeof(dut->wps_pin));
+ 	dut->wps_pin[sizeof(dut->wps_pin) - 1] = '\0';
+ 	dut->wps_method = WFA_CS_WPS_PIN_KEYPAD;
+ 
+diff --git a/tree/utils/sigma-dut/sigma_dut.c b/tree/utils/sigma-dut/sigma_dut.c
+index e6caf42..9f43dba 100644
+--- a/tree/utils/sigma-dut/sigma_dut.c
++++ b/tree/utils/sigma-dut/sigma_dut.c
+@@ -846,7 +846,7 @@ static void set_host_name(struct sigma_dut *dut)
+ 	FILE *f;
+ 	size_t len;
+ 
+-	strlcpy(dut->host_name, "no_name", sizeof(dut->host_name));
++	strscpy(dut->host_name, "no_name", sizeof(dut->host_name));
+ 	f = popen("hostname", "r");
+ 	if (!f)
+ 		return;
+diff --git a/tree/utils/sigma-dut/sigma_dut.h b/tree/utils/sigma-dut/sigma_dut.h
+index 428291b..c2d984e 100644
+--- a/tree/utils/sigma-dut/sigma_dut.h
++++ b/tree/utils/sigma-dut/sigma_dut.h
+@@ -20,7 +20,7 @@
+ #include <stdlib.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <string.h>
+ #include <errno.h>
+ #include <unistd.h>
+@@ -1393,7 +1393,7 @@ size_t convert_mac_addr_to_ipv6_linklocal(const u8 *mac_addr, u8 *ipv6);
+ int snprintf_error(size_t size, int res);
+ 
+ #ifndef ANDROID
+-size_t strlcpy(char *dest, const char *src, size_t siz);
++size_t strscpy(char *dest, const char *src, size_t siz);
+ size_t strlcat(char *dst, const char *str, size_t size);
+ #endif /* ANDROID */
+ void hex_dump(struct sigma_dut *dut, u8 *data, size_t len);
+diff --git a/tree/utils/sigma-dut/sta.c b/tree/utils/sigma-dut/sta.c
+index 8328f08..e61de60 100644
+--- a/tree/utils/sigma-dut/sta.c
++++ b/tree/utils/sigma-dut/sta.c
+@@ -997,7 +997,7 @@ int get_ip_config(struct sigma_dut *dut, const char *ifname, char *buf,
+ 		struct sockaddr_in saddr;
+ 
+ 		memset(&ifr, 0, sizeof(ifr));
+-		strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++		strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 		if (ioctl(s, SIOCGIFADDR, &ifr) < 0) {
+ 			sigma_dut_print(dut, DUT_MSG_INFO, "Failed to get "
+ 					"%s IP address: %s",
+@@ -1005,13 +1005,13 @@ int get_ip_config(struct sigma_dut *dut, const char *ifname, char *buf,
+ 		} else {
+ 			memcpy(&saddr, &ifr.ifr_addr,
+ 			       sizeof(struct sockaddr_in));
+-			strlcpy(ip, inet_ntoa(saddr.sin_addr), sizeof(ip));
++			strscpy(ip, inet_ntoa(saddr.sin_addr), sizeof(ip));
+ 		}
+ 
+ 		if (ioctl(s, SIOCGIFNETMASK, &ifr) == 0) {
+ 			memcpy(&saddr, &ifr.ifr_addr,
+ 			       sizeof(struct sockaddr_in));
+-			strlcpy(mask, inet_ntoa(saddr.sin_addr), sizeof(mask));
++			strscpy(mask, inet_ntoa(saddr.sin_addr), sizeof(mask));
+ 		}
+ 		close(s);
+ 	}
+@@ -1032,13 +1032,13 @@ int get_ip_config(struct sigma_dut *dut, const char *ifname, char *buf,
+ 
+ 	snprintf(tmp, sizeof(tmp), "dhcp.%s.dns1", ifname);
+ 	if (property_get(tmp, prop, NULL) != 0)
+-		strlcpy(dns, prop, sizeof(dns));
++		strscpy(dns, prop, sizeof(dns));
+ 	else if (property_get("net.dns1", prop, NULL) != 0)
+-		strlcpy(dns, prop, sizeof(dns));
++		strscpy(dns, prop, sizeof(dns));
+ 
+ 	snprintf(tmp, sizeof(tmp), "dhcp.%s.dns2", ifname);
+ 	if (property_get(tmp, prop, NULL) != 0)
+-		strlcpy(sec_dns, prop, sizeof(sec_dns));
++		strscpy(sec_dns, prop, sizeof(sec_dns));
+ #else /* ANDROID */
+ #ifdef __linux__
+ 	if (get_driver_type(dut) == DRIVER_OPENWRT)
+@@ -1085,9 +1085,9 @@ int get_ip_config(struct sigma_dut *dut, const char *ifname, char *buf,
+ 				pos2++;
+ 			}
+ 			if (!dns[0])
+-				strlcpy(dns, pos, sizeof(dns));
++				strscpy(dns, pos, sizeof(dns));
+ 			else if (!sec_dns[0])
+-				strlcpy(sec_dns, pos, sizeof(sec_dns));
++				strscpy(sec_dns, pos, sizeof(sec_dns));
+ 		}
+ 		fclose(f);
+ 	}
+@@ -1842,7 +1842,7 @@ static enum sigma_cmd_result cmd_sta_get_bssid(struct sigma_dut *dut,
+ 
+ 	if (get_wpa_status(get_station_ifname(dut), "bssid",
+ 			   bssid, sizeof(bssid)) < 0)
+-		strlcpy(bssid, "00:00:00:00:00:00", sizeof(bssid));
++		strscpy(bssid, "00:00:00:00:00:00", sizeof(bssid));
+ 
+ 	snprintf(resp, sizeof(resp), "bssid,%s", bssid);
+ 	send_resp(dut, conn, SIGMA_COMPLETE, resp);
+@@ -2684,9 +2684,9 @@ static enum sigma_cmd_result set_trust_root_system(struct sigma_dut *dut,
+ 
+ 	snprintf(buf, sizeof(buf), "%s/certs", sigma_cert_path);
+ 	if (!file_exists(buf))
+-		strlcpy(buf, "/system/etc/security/cacerts", sizeof(buf));
++		strscpy(buf, "/system/etc/security/cacerts", sizeof(buf));
+ 	if (!file_exists(buf))
+-		strlcpy(buf, "/etc/ssl/certs", sizeof(buf));
++		strscpy(buf, "/etc/ssl/certs", sizeof(buf));
+ 	if (!file_exists(buf)) {
+ 		char msg[300];
+ 
+@@ -4565,9 +4565,9 @@ static int add_nft_rule(struct sigma_dut *dut,
+ 	enum ip_version ip_ver = dscp_policy->ip_version;
+ 
+ 	if (ip_ver == IPV6)
+-		strlcpy(ip, "ip6", sizeof(ip));
++		strscpy(ip, "ip6", sizeof(ip));
+ 	else
+-		strlcpy(ip, "ip", sizeof(ip));
++		strscpy(ip, "ip", sizeof(ip));
+ 
+ 	ret = snprintf(table_name, sizeof(table_name),
+ 		       "wifi_%s_dscp_policy_%d_%s",
+@@ -5401,7 +5401,7 @@ static enum sigma_cmd_result cmd_sta_associate(struct sigma_dut *dut,
+ 				end = strchr(pos, ' ');
+ 				if (end)
+ 					*end = '\0';
+-				strlcpy(dut->server_cert_hash, pos,
++				strscpy(dut->server_cert_hash, pos,
+ 					sizeof(dut->server_cert_hash));
+ 				sigma_dut_print(dut, DUT_MSG_DEBUG,
+ 						"Server certificate hash: %s",
+@@ -5947,7 +5947,7 @@ static void ath_sta_set_noack(struct sigma_dut *dut, const char *intf,
+ 	char *result;
+ 	char *saveptr;
+ 
+-	strlcpy(token, val, sizeof(token));
++	strscpy(token, val, sizeof(token));
+ 	token[sizeof(token) - 1] = '\0';
+ 	result = strtok_r(token, ":", &saveptr);
+ 	while (result) {
+@@ -6528,7 +6528,7 @@ static void wcn_sta_set_noack(struct sigma_dut *dut, const char *intf,
+ 	char *saveptr;
+ 	enum qca_wlan_ac_type ac = QCA_WLAN_AC_BE;
+ 
+-	strlcpy(token, val, sizeof(token));
++	strscpy(token, val, sizeof(token));
+ 	token[sizeof(token) - 1] = '\0';
+ 	result = strtok_r(token, ":", &saveptr);
+ 	while (result) {
+@@ -8253,7 +8253,7 @@ static int sta_set_60g_pcp(struct sigma_dut *dut, struct sigma_conn *conn,
+ 			return -1;
+ 		}
+ 
+-		strlcpy(dut->ap_ssid, val, sizeof(dut->ap_ssid));
++		strscpy(dut->ap_ssid, val, sizeof(dut->ap_ssid));
+ 	}
+ 
+ 	val = get_param(cmd, "CHANNEL");
+@@ -9013,7 +9013,7 @@ static enum sigma_cmd_result sta_get_pmk(struct sigma_dut *dut,
+ 		return STATUS_SENT_ERROR;
+ 	}
+ 	if (ap_mld_mac)
+-		strlcpy(bssid, ap_mld_mac, sizeof(bssid));
++		strscpy(bssid, ap_mld_mac, sizeof(bssid));
+ 
+ 	pos = buf;
+ 	while (pos) {
+@@ -11914,7 +11914,7 @@ cmd_sta_set_wireless_vht(struct sigma_dut *dut, struct sigma_conn *conn,
+ 		int value, config_val = 0;
+ 		char *saveptr;
+ 
+-		strlcpy(token, val, sizeof(token));
++		strscpy(token, val, sizeof(token));
+ 		result = strtok_r(token, delim, &saveptr);
+ 
+ 		/* Extract the NSS information */
+@@ -11981,7 +11981,7 @@ cmd_sta_set_wireless_vht(struct sigma_dut *dut, struct sigma_conn *conn,
+ 		unsigned int vht_mcsmap = 0;
+ 		char *saveptr;
+ 
+-		strlcpy(token, val, sizeof(token));
++		strscpy(token, val, sizeof(token));
+ 		result = strtok_r(token, ";", &saveptr);
+ 		if (!result) {
+ 			sigma_dut_print(dut, DUT_MSG_ERROR,
+@@ -13903,7 +13903,7 @@ static int cmd_sta_send_frame_hs2_arpannounce(struct sigma_dut *dut,
+ 	}
+ 
+ 	memset(&ifr, 0, sizeof(ifr));
+-	strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++	strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 	if (ioctl(s, SIOCGIFADDR, &ifr) < 0) {
+ 		sigma_dut_print(dut, DUT_MSG_INFO,
+ 				"Failed to get %s IP address: %s",
+@@ -13914,7 +13914,7 @@ static int cmd_sta_send_frame_hs2_arpannounce(struct sigma_dut *dut,
+ 	close(s);
+ 
+ 	memcpy(&saddr, &ifr.ifr_addr, sizeof(struct sockaddr_in));
+-	strlcpy(ip, inet_ntoa(saddr.sin_addr), sizeof(ip));
++	strscpy(ip, inet_ntoa(saddr.sin_addr), sizeof(ip));
+ 
+ 	snprintf(buf, sizeof(buf), "arping -I %s -s %s %s -c 4", ifname, ip,
+ 		 ip);
+@@ -16405,7 +16405,7 @@ wcn_sta_set_rfeature_he(const char *intf, struct sigma_dut *dut,
+ 		uint8_t num_links = 0;
+ 		uint8_t link_addr[2][6];
+ 
+-		strlcpy(value, val, sizeof(value));
++		strscpy(value, val, sizeof(value));
+ 		result = strtok_r(value, " ", &saveptr);
+ 		if (!result) {
+ 			send_resp(dut, conn, SIGMA_ERROR,
+@@ -16777,7 +16777,7 @@ static int cmd_sta_set_power_save_wcn(const char *intf, struct sigma_dut *dut,
+ 			char link[3];
+ 			uint8_t link_id[2];
+ 
+-			strlcpy(value, link_mac, sizeof(value));
++			strscpy(value, link_mac, sizeof(value));
+ 			result = strtok_r(value, " ", &saveptr);
+ 			if (!result) {
+ 				send_resp(dut, conn, SIGMA_ERROR,
+@@ -17256,7 +17256,7 @@ cmd_sta_set_rfeature_qm(const char *intf, struct sigma_dut *dut,
+ 		if (strlen(val) >= sizeof(dut->qm_domain_name))
+ 			return ERROR_SEND_STATUS;
+ 
+-		strlcpy(dut->qm_domain_name, val, sizeof(dut->qm_domain_name));
++		strscpy(dut->qm_domain_name, val, sizeof(dut->qm_domain_name));
+ 		return SUCCESS_SEND_STATUS;
+ 	}
+ 
+diff --git a/tree/utils/sigma-dut/traffic.c b/tree/utils/sigma-dut/traffic.c
+index 419487d..51aec2f 100644
+--- a/tree/utils/sigma-dut/traffic.c
++++ b/tree/utils/sigma-dut/traffic.c
+@@ -852,7 +852,7 @@ static enum sigma_cmd_result cmd_traffic_stop_iperf(struct sigma_dut *dut,
+ 
+ 		pos = strstr(buf, " sec  ");
+ 		if (pos)
+-			strlcpy(summary_buf, buf, sizeof(summary_buf));
++			strscpy(summary_buf, buf, sizeof(summary_buf));
+ 
+ 		pos = strstr(buf, "clients should use --trip-times");
+ 		if (pos)
+@@ -861,7 +861,7 @@ static enum sigma_cmd_result cmd_traffic_stop_iperf(struct sigma_dut *dut,
+ 		if (latency_expected) {
+ 			pos = strstr(buf, "%=");
+ 			if (pos)
+-				strlcpy(histogram_buf, buf,
++				strscpy(histogram_buf, buf,
+ 					sizeof(histogram_buf));
+ 		}
+ 	}
+diff --git a/tree/utils/sigma-dut/traffic_agent.c b/tree/utils/sigma-dut/traffic_agent.c
+index 77cb5c4..a6465c2 100644
+--- a/tree/utils/sigma-dut/traffic_agent.c
++++ b/tree/utils/sigma-dut/traffic_agent.c
+@@ -145,7 +145,7 @@ static enum sigma_cmd_result cmd_traffic_agent_config(struct sigma_dut *dut,
+ 
+ 	val = get_param(cmd, "tagName");
+ 	if (val) {
+-		strlcpy(s->test_name, val, sizeof(s->test_name));
++		strscpy(s->test_name, val, sizeof(s->test_name));
+ 		sigma_dut_print(dut, DUT_MSG_DEBUG,
+ 				"Traffic agent: U-APSD console tagname %s",
+ 				s->test_name);
+@@ -532,7 +532,7 @@ static void send_file(struct sigma_stream *s)
+ 	if (pkt == NULL)
+ 		return;
+ 	memset(pkt, 1, s->payload_size);
+-	strlcpy(pkt, "1345678", s->payload_size);
++	strscpy(pkt, "1345678", s->payload_size);
+ 
+ 	if (s->frame_rate == 0 && s->no_timestamps) {
+ 		send_file_fast(s, pkt);
+@@ -635,7 +635,7 @@ static void send_periodic_data(struct sigma_stream *s)
+ 	if (pkt == NULL)
+ 		return;
+ 	memset(pkt, 1, s->payload_size);
+-	strlcpy(pkt, "1345678", s->payload_size);
++	strscpy(pkt, "1345678", s->payload_size);
+ 
+ 	if (s->frame_rate == 0 && s->no_timestamps) {
+ 		send_file_fast(s, pkt);
+@@ -788,7 +788,7 @@ static int send_burst(struct sigma_stream *s)
+ 	}
+ 	memset(pkt, 0, s->payload_size);
+ 	/* Fill in the header */
+-	strlcpy(pkt, "1345678", s->payload_size);
++	strscpy(pkt, "1345678", s->payload_size);
+ 
+ 	gettimeofday(&stop, NULL);
+ 	stop.tv_sec += s->duration;
+@@ -933,7 +933,7 @@ static void send_transaction(struct sigma_stream *s)
+ 		return;
+ 	}
+ 	memset(pkt, 1, s->payload_size);
+-	strlcpy(pkt, "1345678", s->payload_size);
++	strscpy(pkt, "1345678", s->payload_size);
+ 
+ 	gettimeofday(&stop, NULL);
+ 	stop.tv_sec += s->duration;
+@@ -1560,7 +1560,7 @@ cmd_traffic_agent_receive_start(struct sigma_dut *dut, struct sigma_conn *conn,
+ 		 */
+ 		s->dut = dut;
+ 		val = get_param(cmd, "Interface");
+-		strlcpy(s->ifname, (val ? val : get_station_ifname(dut)),
++		strscpy(s->ifname, (val ? val : get_station_ifname(dut)),
+ 			sizeof(s->ifname));
+ 
+ 		sigma_dut_print(dut, DUT_MSG_DEBUG, "Traffic agent: start "
+diff --git a/tree/utils/sigma-dut/uapsd_stream.c b/tree/utils/sigma-dut/uapsd_stream.c
+index 54b32c3..0ab7478 100644
+--- a/tree/utils/sigma-dut/uapsd_stream.c
++++ b/tree/utils/sigma-dut/uapsd_stream.c
+@@ -926,7 +926,7 @@ static void create_apts_pkt(int msg, unsigned int txbuf[], size_t txbuf_len,
+ 	txbuf[5] = 0;
+ 	txbuf[9] = s->sta_id;
+ 	txbuf[10] = t->cmd;
+-	strlcpy((char *) &txbuf[11], t->name,
++	strscpy((char *) &txbuf[11], t->name,
+ 		txbuf_len - sizeof(txbuf[0]) * 11);
+ }
+ 
+@@ -1350,7 +1350,7 @@ static void create_apts_hello_pkt(int msg, unsigned int *txbuf,
+ 	txbuf[8] = t->param2;
+ 	txbuf[9] = t->param3;
+ 	txbuf[10] = t->cmd;
+-	strlcpy((char *) &txbuf[11], t->name,
++	strscpy((char *) &txbuf[11], t->name,
+ 		txbuf_len - sizeof(txbuf[0]) * 11);
+ 	printf("create_apts_hello_pkt (%s) %d\n", t->name, t->cmd);
+ }
+diff --git a/tree/utils/sigma-dut/utils.c b/tree/utils/sigma-dut/utils.c
+index cde727d..38bfb31 100644
+--- a/tree/utils/sigma-dut/utils.c
++++ b/tree/utils/sigma-dut/utils.c
+@@ -383,7 +383,7 @@ size_t convert_mac_addr_to_ipv6_linklocal(const u8 *mac_addr, u8 *ipv6)
+ 
+ #ifndef ANDROID
+ 
+-size_t strlcpy(char *dest, const char *src, size_t siz)
++size_t strscpy(char *dest, const char *src, size_t siz)
+ {
+ 	const char *s = src;
+ 	size_t left = siz;
+@@ -1144,7 +1144,7 @@ int wcn_driver_cmd(const char *ifname, char *buf)
+ 
+ 	memset(&ifr, 0, sizeof(ifr));
+ 	memset(&priv_cmd, 0, sizeof(priv_cmd));
+-	strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
++	strscpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+ 	buf_len = strlen(buf);
+ 	priv_cmd.buf = buf;
+ 	priv_cmd.used_len = buf_len;
+diff --git a/tree/utils/sigma-dut/wlantest.c b/tree/utils/sigma-dut/wlantest.c
+index dcf796f..653e8f0 100644
+--- a/tree/utils/sigma-dut/wlantest.c
++++ b/tree/utils/sigma-dut/wlantest.c
+@@ -102,7 +102,7 @@ static int open_wlantest(void)
+ 
+ 	memset(&addr, 0, sizeof(addr));
+ 	addr.sun_family = AF_UNIX;
+-	strlcpy(addr.sun_path + 1, WLANTEST_SOCK_NAME,
++	strscpy(addr.sun_path + 1, WLANTEST_SOCK_NAME,
+ 		sizeof(addr.sun_path) - 1);
+ 	if (connect(s, (struct sockaddr *) &addr, sizeof(addr)) < 0) {
+ 		perror("connect");
+diff --git a/tree/utils/sigma-dut/wpa_ctrl.c b/tree/utils/sigma-dut/wpa_ctrl.c
+index 6e505ae..7cddd63 100644
+--- a/tree/utils/sigma-dut/wpa_ctrl.c
++++ b/tree/utils/sigma-dut/wpa_ctrl.c
+@@ -28,7 +28,7 @@
+ #define os_snprintf snprintf
+ #define os_strlen strlen
+ #define os_strncmp strncmp
+-#define os_strlcpy strlcpy
++#define os_strlcpy strscpy
+ #include "sigma_dut.h"
+ 
+ #ifdef CONFIG_CTRL_IFACE
+diff --git a/tree/utils/sigma-dut/wpa_helpers.c b/tree/utils/sigma-dut/wpa_helpers.c
+index daa0b9a..3aae0d8 100644
+--- a/tree/utils/sigma-dut/wpa_helpers.c
++++ b/tree/utils/sigma-dut/wpa_helpers.c
+@@ -574,7 +574,7 @@ int get_mlo_link_mac_ap_link(struct sigma_dut *dut, const char *ifname,
+ 				sigma_dut_print(dut, DUT_MSG_DEBUG,
+ 						"STA link addr %s",
+ 						&param[flen2 + 1]);
+-				strlcpy(obuf, &param[flen2 + 1], obuf_size);
++				strscpy(obuf, &param[flen2 + 1], obuf_size);
+ 				return 0;
+ 			}
+ 		}
+@@ -609,7 +609,7 @@ int get_mlo_link_id_link_mac(struct sigma_dut *dut, const char *ifname,
+ 	param = strtok_r(buf, "\n", &saveptr);
+ 	while (param) {
+ 		if (strncasecmp(param, "link_id", flen2) == 0)
+-			strlcpy(obuf, &param[flen2 + 1], obuf_size);
++			strscpy(obuf, &param[flen2 + 1], obuf_size);
+ 
+ 		if (strncasecmp(param, "sta_link_addr", flen) == 0) {
+ 			if (strncasecmp(&param[flen + 1], link_addr, 18) == 0) {

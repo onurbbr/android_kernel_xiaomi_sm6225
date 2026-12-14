@@ -1,0 +1,1969 @@
+From ba8df46fb61ccb84377bd7ffc0c08035b6a76f87 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 00:33:19 +0300
+Subject: techpacks: harden the touch ioctls
+
+xiaomi_touch_dev_ioctl() copied the caller's buffer in without checking the
+result, so a short buffer left the copies below reading whatever was on the
+stack, and the mode switch that follows indexed a table with an unbounded
+value. The focaltech driver had the mirror image: its mode sanity test used
+&& where it meant ||, so the check could never fire.
+
+Check the copy, bound the mode, and answer -EINVAL for anything outside the
+supported range instead of indexing past the table.
+
+7.3 dropped filp_open_block(), so the firmware loader opens the blob with
+filp_open() like everything else in the tree.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+diff --git a/tree/Kbuild b/tree/Kbuild
+index b747dc7..955cd77 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -86,11 +86,11 @@ KBUILD_CPPFLAGS += $(CDEFINES)
+ ccflags-y += $(LINUX_INC)
+ 
+ ifeq ($(call cc-option-yn, -Wmaybe-uninitialized),y)
+-EXTRA_CFLAGS += -Wmaybe-uninitialized
++ccflags-y += -Wmaybe-uninitialized
+ endif
+ 
+ ifeq ($(call cc-option-yn, -Wheader-guard),y)
+-EXTRA_CFLAGS += -Wheader-guard
++ccflags-y += -Wheader-guard
+ endif
+ 
+ ######### CONFIG_MSM_TOUCH ########
+@@ -101,8 +101,8 @@ ifeq ($(CONFIG_TOUCHSCREEN_SYNAPTICS_DSX), y)
+ 	LINUX_INC += -include $(TOUCH_ROOT)/synaptics_dsx/synaptics_dsx_core.h
+ 
+ 	synaptics_dsx-y := \
+-		 ./synaptics_dsx/synaptics_dsx_core.o \
+-		 ./synaptics_dsx/synaptics_dsx_i2c.o
++		 synaptics_dsx/synaptics_dsx_core.o \
++		 synaptics_dsx/synaptics_dsx_i2c.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += synaptics_dsx.o
+ endif
+@@ -111,7 +111,7 @@ ifeq ($(CONFIG_QTS_ENABLE), y)
+ 	LINUX_INC += -include $(TOUCH_ROOT)/qts/qts_core.h
+ 	LINUX_INC += -include $(TOUCH_ROOT)/qts/qts_core_common.h
+ 
+-	qts-y := ./qts/qts_core.o
++	qts-y := qts/qts_core.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += qts.o
+ endif
+@@ -123,15 +123,15 @@ ifeq ($(CONFIG_TOUCH_FOCALTECH), y)
+ 	LINUX_INC += -include $(TOUCH_ROOT)/focaltech_touch/focaltech_flash.h
+ 
+ 	focaltech_fts-y := \
+-		 ./focaltech_touch/focaltech_core.o \
+-		 ./focaltech_touch/focaltech_ex_fun.o \
+-		 ./focaltech_touch/focaltech_ex_mode.o \
+-		 ./focaltech_touch/focaltech_gesture.o \
+-		 ./focaltech_touch/focaltech_esdcheck.o \
+-		 ./focaltech_touch/focaltech_point_report_check.o \
+-		 ./focaltech_touch/focaltech_i2c.o \
+-		 ./focaltech_touch/focaltech_flash.o \
+-		 ./focaltech_touch/focaltech_flash/focaltech_upgrade_ft3518.o
++		 focaltech_touch/focaltech_core.o \
++		 focaltech_touch/focaltech_ex_fun.o \
++		 focaltech_touch/focaltech_ex_mode.o \
++		 focaltech_touch/focaltech_gesture.o \
++		 focaltech_touch/focaltech_esdcheck.o \
++		 focaltech_touch/focaltech_point_report_check.o \
++		 focaltech_touch/focaltech_i2c.o \
++		 focaltech_touch/focaltech_flash.o \
++		 focaltech_touch/focaltech_flash/focaltech_upgrade_ft3518.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += focaltech_fts.o
+ endif
+@@ -143,15 +143,15 @@ ifeq ($(CONFIG_TOUCHSCREEN_FTS), y)
+         LINUX_INC += -include $(TOUCH_ROOT)/ft3418_i2c/focaltech_flash.h
+ 
+         focaltech_fts_i2c-y := \
+-                 ./ft3418_i2c/focaltech_core.o \
+-                 ./ft3418_i2c/focaltech_ex_fun.o \
+-                 ./ft3418_i2c/focaltech_ex_mode.o \
+-                 ./ft3418_i2c/focaltech_gesture.o \
+-                 ./ft3418_i2c/focaltech_esdcheck.o \
+-                 ./ft3418_i2c/focaltech_point_report_check.o \
+-                 ./ft3418_i2c/focaltech_i2c.o \
+-                 ./ft3418_i2c/focaltech_flash.o \
+-                 ./ft3418_i2c/focaltech_flash/focaltech_upgrade_ft3418.o
++                 ft3418_i2c/focaltech_core.o \
++                 ft3418_i2c/focaltech_ex_fun.o \
++                 ft3418_i2c/focaltech_ex_mode.o \
++                 ft3418_i2c/focaltech_gesture.o \
++                 ft3418_i2c/focaltech_esdcheck.o \
++                 ft3418_i2c/focaltech_point_report_check.o \
++                 ft3418_i2c/focaltech_i2c.o \
++                 ft3418_i2c/focaltech_flash.o \
++                 ft3418_i2c/focaltech_flash/focaltech_upgrade_ft3418.o
+ 
+         obj-$(CONFIG_MSM_TOUCH) += focaltech_fts_i2c.o
+ endif
+@@ -160,7 +160,7 @@ ifeq ($(CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE), y)
+         LINUX_INC += -include $(TOUCH_ROOT)/xiaomi/xiaomi_touch.h
+ 
+         xiaomi_touch-y := \
+-                 ./xiaomi/xiaomi_touch.o
++                 xiaomi/xiaomi_touch.o
+ 
+         obj-$(CONFIG_MSM_TOUCH) += xiaomi_touch.o
+ endif
+@@ -172,10 +172,10 @@ ifeq ($(CONFIG_TOUCHSCREEN_NT36XXX_I2C), y)
+ 	LINUX_INC += -include $(TOUCH_ROOT)/nt36xxx/nt36xxx_mp_ctrlram.h
+ 
+ 	nt36xxx-i2c-y := \
+-		 ./nt36xxx/nt36xxx.o \
+-		 ./nt36xxx/nt36xxx_fw_update.o \
+-		 ./nt36xxx/nt36xxx_ext_proc.o \
+-		 ./nt36xxx/nt36xxx_mp_ctrlram.o
++		 nt36xxx/nt36xxx.o \
++		 nt36xxx/nt36xxx_fw_update.o \
++		 nt36xxx/nt36xxx_ext_proc.o \
++		 nt36xxx/nt36xxx_mp_ctrlram.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += nt36xxx-i2c.o
+ endif
+@@ -184,16 +184,16 @@ ifeq ($(CONFIG_TOUCHSCREEN_GOODIX_BRL), y)
+ 	LINUX_INC += -include $(TOUCH_ROOT)/goodix_berlin_driver/goodix_ts_core.h
+ 
+ 	goodix_ts-y := \
+-		 ./goodix_berlin_driver/goodix_ts_core.o \
+-		 ./goodix_berlin_driver/goodix_brl_hw.o \
+-		 ./goodix_berlin_driver/goodix_cfg_bin.o \
+-		 ./goodix_berlin_driver/goodix_ts_utils.o \
+-		 ./goodix_berlin_driver/goodix_brl_fwupdate.o \
+-		 ./goodix_berlin_driver/goodix_ts_tools.o \
+-		 ./goodix_berlin_driver/goodix_ts_gesture.o \
+-		 ./goodix_berlin_driver/goodix_ts_inspect.o \
+-		 ./goodix_berlin_driver/goodix_brl_spi.o \
+-		 ./goodix_berlin_driver/goodix_brl_i2c.o
++		 goodix_berlin_driver/goodix_ts_core.o \
++		 goodix_berlin_driver/goodix_brl_hw.o \
++		 goodix_berlin_driver/goodix_cfg_bin.o \
++		 goodix_berlin_driver/goodix_ts_utils.o \
++		 goodix_berlin_driver/goodix_brl_fwupdate.o \
++		 goodix_berlin_driver/goodix_ts_tools.o \
++		 goodix_berlin_driver/goodix_ts_gesture.o \
++		 goodix_berlin_driver/goodix_ts_inspect.o \
++		 goodix_berlin_driver/goodix_brl_spi.o \
++		 goodix_berlin_driver/goodix_brl_i2c.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += goodix_ts.o
+ endif
+@@ -201,13 +201,13 @@ endif
+ ifeq ($(CONFIG_TOUCHSCREEN_ATMEL_MXT), y)
+ 
+ 	atmel_mxt_ts-y := \
+-		 ./atmel_mxt/atmel_mxt_ts.o
++		 atmel_mxt/atmel_mxt_ts.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += atmel_mxt_ts.o
+ endif
+ 
+ ifeq ($(CONFIG_TOUCHSCREEN_DUMMY), y)
+-	dummy_ts-y := ./dummy_touch/dummy_touch.o
++	dummy_ts-y := dummy_touch/dummy_touch.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += dummy_ts.o
+ endif
+@@ -216,16 +216,16 @@ ifeq ($(CONFIG_TOUCHSCREEN_MSM_GLINK), y)
+ 
+ 	LINUXINCLUDE    += -I$(TOUCH_ROOT)/glink_interface_ts
+ 
+-	glink_comm-y := ./glink_interface_ts/glink_interface.o
++	glink_comm-y := glink_interface_ts/glink_interface.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += glink_comm.o
+ endif
+ 
+ ifeq ($(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM), y)
+ 	synaptics_tcm_ts-y := \
+-		 ./synaptics_tcm/synaptics_tcm_core.o \
+-		 ./synaptics_tcm/synaptics_tcm_i2c.o \
+-		 ./synaptics_tcm/synaptics_tcm_touch.o
++		 synaptics_tcm/synaptics_tcm_core.o \
++		 synaptics_tcm/synaptics_tcm_i2c.o \
++		 synaptics_tcm/synaptics_tcm_touch.o
+ 
+ 	obj-$(CONFIG_MSM_TOUCH) += synaptics_tcm_ts.o
+ 
+@@ -238,13 +238,13 @@ ifneq ($(CONFIG_ARCH_PINEAPPLE), y)
+ 		LINUX_INC += -include $(TOUCH_ROOT)/pt/pt_platform.h
+ 
+ 		pt_ts-y := \
+-			./pt/pt_core.o \
+-			./pt/pt_mt_common.o \
+-			./pt/pt_platform.o \
+-			./pt/pt_devtree.o \
+-			./pt/pt_btn.o \
+-			./pt/pt_mtb.o \
+-			./pt/pt_proximity.o
++			pt/pt_core.o \
++			pt/pt_mt_common.o \
++			pt/pt_platform.o \
++			pt/pt_devtree.o \
++			pt/pt_btn.o \
++			pt/pt_mtb.o \
++			pt/pt_proximity.o
+ 
+ 		obj-$(CONFIG_MSM_TOUCH) += pt_ts.o
+ 	endif
+@@ -253,7 +253,7 @@ ifneq ($(CONFIG_ARCH_PINEAPPLE), y)
+ 		LINUX_INC += -include $(TOUCH_ROOT)/pt/pt_regs.h
+ 
+ 		pt_i2c-y := \
+-			./pt/pt_i2c.o
++			pt/pt_i2c.o
+ 
+ 		obj-$(CONFIG_MSM_TOUCH) += pt_i2c.o
+ 	endif
+@@ -262,7 +262,7 @@ ifneq ($(CONFIG_ARCH_PINEAPPLE), y)
+ 		LINUX_INC += -include $(TOUCH_ROOT)/pt/pt_regs.h
+ 
+ 		pt_device_access-y := \
+-			./pt/pt_device_access.o
++			pt/pt_device_access.o
+ 
+ 		obj-$(CONFIG_MSM_TOUCH) += pt_device_access.o
+ 	endif
+@@ -281,15 +281,15 @@ ifneq ($(CONFIG_ARCH_PINEAPPLE), y)
+ 		LINUX_INC += -include $(TOUCH_ROOT)/raydium/chip_raydium/ic_drv_interface.h
+ 
+ 		raydium_ts-y := \
+-			./raydium/drv_interface.o \
+-			./raydium/raydium_driver.o \
+-			./raydium/raydium_fw_update.o \
+-			./raydium/raydium_selftest.o \
+-			./raydium/raydium_sysfs.o \
+-			./raydium/chip_raydium/f303_ic_control.o \
+-			./raydium/chip_raydium/f303_ic_test.o \
+-			./raydium/chip_raydium/ic_drv_global.o \
+-			./raydium/chip_raydium/ic_drv_interface.o
++			raydium/drv_interface.o \
++			raydium/raydium_driver.o \
++			raydium/raydium_fw_update.o \
++			raydium/raydium_selftest.o \
++			raydium/raydium_sysfs.o \
++			raydium/chip_raydium/f303_ic_control.o \
++			raydium/chip_raydium/f303_ic_test.o \
++			raydium/chip_raydium/ic_drv_global.o \
++			raydium/chip_raydium/ic_drv_interface.o
+ 
+ 			obj-$(CONFIG_MSM_TOUCH) += raydium_ts.o
+ 	endif
+diff --git a/tree/atmel_mxt/atmel_mxt_ts.c b/tree/atmel_mxt/atmel_mxt_ts.c
+index 7ad2743..1759219 100644
+--- a/tree/atmel_mxt/atmel_mxt_ts.c
++++ b/tree/atmel_mxt/atmel_mxt_ts.c
+@@ -29,7 +29,7 @@
+ #include <linux/slab.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/property.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/videobuf2-v4l2.h>
+@@ -2869,7 +2869,7 @@ static const struct vb2_queue mxt_queue = {
+ 	.ops = &mxt_queue_ops,
+ 	.mem_ops = &vb2_vmalloc_memops,
+ 	.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC,
+-	.min_buffers_needed = 1,
++	.min_queued_buffers = 1,
+ };
+ 
+ static int mxt_vidioc_querycap(struct file *file, void *priv,
+@@ -2877,8 +2877,8 @@ static int mxt_vidioc_querycap(struct file *file, void *priv,
+ {
+ 	struct mxt_data *data = video_drvdata(file);
+ 
+-	strlcpy(cap->driver, "atmel_mxt_ts", sizeof(cap->driver));
+-	strlcpy(cap->card, "atmel_mxt_ts touch", sizeof(cap->card));
++	strscpy(cap->driver, "atmel_mxt_ts", sizeof(cap->driver));
++	strscpy(cap->card, "atmel_mxt_ts touch", sizeof(cap->card));
+ 	snprintf(cap->bus_info, sizeof(cap->bus_info),
+ 		 "I2C:%s", dev_name(&data->client->dev));
+ 	return 0;
+@@ -2894,11 +2894,11 @@ static int mxt_vidioc_enum_input(struct file *file, void *priv,
+ 
+ 	switch (i->index) {
+ 	case MXT_V4L_INPUT_REFS:
+-		strlcpy(i->name, "Mutual Capacitance References",
++		strscpy(i->name, "Mutual Capacitance References",
+ 			sizeof(i->name));
+ 		break;
+ 	case MXT_V4L_INPUT_DELTAS:
+-		strlcpy(i->name, "Mutual Capacitance Deltas", sizeof(i->name));
++		strscpy(i->name, "Mutual Capacitance Deltas", sizeof(i->name));
+ 		break;
+ 	}
+ 
+@@ -3898,7 +3898,7 @@ static void mxt_remove(struct i2c_client *client)
+ 	mxt_free_object_table(data);
+ }
+ #else
+-static int mxt_remove(struct i2c_client *client)
++static void mxt_remove(struct i2c_client *client)
+ {
+ 	struct mxt_data *data = i2c_get_clientdata(client);
+ 
+@@ -3912,7 +3912,7 @@ static int mxt_remove(struct i2c_client *client)
+ 	mxt_free_input_device(data);
+ 	mxt_free_object_table(data);
+ 
+-	return 0;
++	return;
+ }
+ #endif
+ 
+diff --git a/tree/config/gki_khajetouch.conf b/tree/config/gki_khajetouch.conf
+index 7bbdb84..402f257 100644
+--- a/tree/config/gki_khajetouch.conf
++++ b/tree/config/gki_khajetouch.conf
+@@ -1,8 +1,6 @@
+-export CONFIG_TOUCHSCREEN_SYNAPTICS_TCM=y
+-export CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_I2C=y
+-export CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_CORE=y
+-export CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_TOUCH=y
+-export CONFIG_TOUCHSCREEN_NT36XXX_I2C=y
+ export CONFIG_MSM_TOUCH=m
+-export CONFIG_QTS_ENABLE=y
+-export CONFIG_TOUCH_FOCALTECH=y
++export CONFIG_TOUCHSCREEN_FTS=y
++export CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE=y
++export CONFIG_TOUCHSCREEN_GOODIX_BRL=y
++export CONFIG_TOUCHSCREEN_NT36XXX_I2C=y
++export CONFIG_TOUCHSCREEN_SYNAPTICS_TCM=y
+diff --git a/tree/config/gki_khajetouchconf.h b/tree/config/gki_khajetouchconf.h
+index 8f71a42..eb88de0 100644
+--- a/tree/config/gki_khajetouchconf.h
++++ b/tree/config/gki_khajetouchconf.h
+@@ -1,12 +1,7 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+-/*
+- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+- */
+-
+-#define CONFIG_TOUCHSCREEN_SYNAPTICS_TCM 1
+-#define CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_I2C 1
+-#define CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_CORE 1
+-#define CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_TOUCH 1
++#define CONFIG_MSM_TOUCH 1
++#define CONFIG_TOUCHSCREEN_FTS 1
++#define CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE 1
++#define CONFIG_TOUCHSCREEN_GOODIX_BRL 1
+ #define CONFIG_TOUCHSCREEN_NT36XXX_I2C 1
+-#define CONFIG_QTS_ENABLE 1
+-#define CONFIG_TOUCH_FOCALTECH 1
++#define CONFIG_TOUCHSCREEN_SYNAPTICS_TCM 1
+diff --git a/tree/dummy_touch/dummy_touch.c b/tree/dummy_touch/dummy_touch.c
+index 59558bb..f5bf425 100644
+--- a/tree/dummy_touch/dummy_touch.c
++++ b/tree/dummy_touch/dummy_touch.c
+@@ -45,7 +45,7 @@ static int dummy_touch_probe(struct platform_device *device)
+ 	return 0;
+ }
+ 
+-static int dummy_touch_remove(struct platform_device *device)
++static void dummy_touch_remove(struct platform_device *device)
+ {
+ 	struct input_dev *touch_dev = NULL;
+ 
+@@ -53,7 +53,7 @@ static int dummy_touch_remove(struct platform_device *device)
+ 	if (touch_dev)
+ 		input_free_device(touch_dev);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id  dummy_touch_id[] = {
+diff --git a/tree/ft3418_i2c/focaltech_core.c b/tree/ft3418_i2c/focaltech_core.c
+index 1fc50c1..18d1720 100644
+--- a/tree/ft3418_i2c/focaltech_core.c
++++ b/tree/ft3418_i2c/focaltech_core.c
+@@ -565,6 +565,7 @@ static int fts_read_parse_touchdata(struct fts_ts_data *data)
+     int ret = 0;
+     int i = 0;
+     u8 pointid = 0;
++    u8 report_mode = 0;
+     int base = 0;
+     struct ts_event *events = data->events;
+     int max_touch_num = data->pdata->max_touch_number;
+@@ -575,6 +576,7 @@ static int fts_read_parse_touchdata(struct fts_ts_data *data)
+         return ret;
+     }
+ 
++    report_mode = buf[FTS_TOUCH_POINT_NUM] >> 4;
+     data->point_num = buf[FTS_TOUCH_POINT_NUM] & 0x0F;
+     data->touch_point = 0;
+ 
+@@ -588,6 +590,11 @@ static int fts_read_parse_touchdata(struct fts_ts_data *data)
+         }
+     }
+ 
++    if ((report_mode != 0x00) && (report_mode != 0x02)) {
++        FTS_INFO("invalid touch report mode(0x%x)", report_mode);
++        return -EIO;
++    }
++
+     if (data->point_num > max_touch_num) {
+         FTS_INFO("invalid point_num(%d)", data->point_num);
+         return -EIO;
+@@ -604,14 +611,30 @@ static int fts_read_parse_touchdata(struct fts_ts_data *data)
+         }
+ 
+         data->touch_point++;
+-        events[i].x = ((buf[FTS_TOUCH_X_H_POS + base] & 0x0F) << 8) +
+-                      (buf[FTS_TOUCH_X_L_POS + base] & 0xFF);
+-        events[i].y = ((buf[FTS_TOUCH_Y_H_POS + base] & 0x0F) << 8) +
+-                      (buf[FTS_TOUCH_Y_L_POS + base] & 0xFF);
++        if (report_mode == 0x00) {
++            /*
++             * FT3519T packs 15-bit high-resolution coordinates (0..10799 x 0..23999)
++             * with lower fractional bits in X_H[5:4] and PRE[7:4].
++             */
++            events[i].x = ((buf[FTS_TOUCH_X_H_POS + base] & 0x0F) << 11) +
++                          ((buf[FTS_TOUCH_X_L_POS + base] & 0xFF) << 3) +
++                          ((buf[FTS_TOUCH_PRE_POS + base] >> 5) & 0x06) +
++                          ((buf[FTS_TOUCH_X_H_POS + base] >> 5) & 0x01);
++            events[i].y = ((buf[FTS_TOUCH_Y_H_POS + base] & 0x0F) << 11) +
++                          ((buf[FTS_TOUCH_Y_L_POS + base] & 0xFF) << 3) +
++                          ((buf[FTS_TOUCH_PRE_POS + base] >> 3) & 0x06) +
++                          ((buf[FTS_TOUCH_X_H_POS + base] >> 4) & 0x01);
++            events[i].p = buf[FTS_TOUCH_PRE_POS + base] & 0x0F;
++        } else {
++            events[i].x = ((buf[FTS_TOUCH_X_H_POS + base] & 0x0F) << 8) +
++                          (buf[FTS_TOUCH_X_L_POS + base] & 0xFF);
++            events[i].y = ((buf[FTS_TOUCH_Y_H_POS + base] & 0x0F) << 8) +
++                          (buf[FTS_TOUCH_Y_L_POS + base] & 0xFF);
++            events[i].p = buf[FTS_TOUCH_PRE_POS + base];
++        }
+         events[i].flag = buf[FTS_TOUCH_EVENT_POS + base] >> 6;
+-        events[i].id = buf[FTS_TOUCH_ID_POS + base] >> 4;
+-        events[i].area = buf[FTS_TOUCH_AREA_POS + base] >> 4;
+-        events[i].p =  buf[FTS_TOUCH_PRE_POS + base];
++        events[i].id = pointid;
++        events[i].area = buf[FTS_TOUCH_AREA_POS + base];
+ 
+         if (EVENT_DOWN(events[i].flag) && (data->point_num == 0)) {
+             FTS_INFO("abnormal touch data from fw");
+@@ -1004,12 +1027,28 @@ static int fts_power_source_init(struct fts_ts_data *ts_data)
+     return ret;
+ }
+ 
++static void fts_gesture_vcc_release(struct fts_ts_data *ts_data)
++{
++    int ret;
++
++    if (!ts_data->gesture_vcc_enabled)
++        return;
++
++    if (!IS_ERR_OR_NULL(ts_data->vcc_i2c)) {
++        ret = regulator_disable(ts_data->vcc_i2c);
++        if (ret)
++            FTS_ERROR("disable vcc_i2c regulator failed,ret=%d", ret);
++    }
++    ts_data->gesture_vcc_enabled = false;
++}
++
+ static int fts_power_source_exit(struct fts_ts_data *ts_data)
+ {
+ #if FTS_PINCTRL_EN
+     fts_pinctrl_select_release(ts_data);
+ #endif
+ 
++    fts_gesture_vcc_release(ts_data);
+     fts_power_source_ctrl(ts_data, DISABLE);
+ 
+     if (!IS_ERR_OR_NULL(ts_data->vdd)) {
+@@ -1252,6 +1291,66 @@ static void fts_suspend_work(struct work_struct *work)
+     fts_ts_suspend(ts_data->dev);
+ }
+ 
++static int fts_drm_check_dt(struct device_node *np, struct drm_panel **out_panel)
++{
++    int i = 0;
++    int count = 0;
++    struct device_node *node = NULL;
++    struct drm_panel *panel = ERR_PTR(-ENODEV);
++
++    *out_panel = NULL;
++    count = of_count_phandle_with_args(np, "panel", NULL);
++    if (count <= 0)
++        return 0;
++
++    for (i = 0; i < count; i++) {
++        node = of_parse_phandle(np, "panel", i);
++        if (!node)
++            continue;
++        panel = of_drm_find_panel(node);
++        of_node_put(node);
++        if (!IS_ERR(panel)) {
++            *out_panel = panel;
++            FTS_INFO("find drm_panel successfully");
++            return 0;
++        }
++    }
++
++    FTS_INFO("drm_panel not ready (%ld), deferring probe", PTR_ERR(panel));
++    return -EPROBE_DEFER;
++}
++
++static void fts_ts_panel_notifier_callback(enum panel_event_notifier_tag tag,
++                                           struct panel_event_notification *notification,
++                                           void *client_data)
++{
++    struct fts_ts_data *ts_data = client_data;
++
++    if (!notification || !ts_data)
++        return;
++
++    FTS_DEBUG("Panel notification type:%d, early_trigger:%d",
++              notification->notif_type,
++              notification->notif_data.early_trigger);
++    switch (notification->notif_type) {
++    case DRM_PANEL_EVENT_UNBLANK:
++        if (!notification->notif_data.early_trigger && ts_data->ts_workqueue)
++            queue_work(ts_data->ts_workqueue, &ts_data->resume_work);
++        break;
++    case DRM_PANEL_EVENT_BLANK:
++        if (notification->notif_data.early_trigger) {
++            if (ts_data->ts_workqueue) {
++                cancel_work_sync(&ts_data->resume_work);
++                cancel_work_sync(&ts_data->suspend_work);
++            }
++            fts_ts_suspend(ts_data->dev);
++        }
++        break;
++    default:
++        break;
++    }
++}
++
+ #if defined(CONFIG_FB)
+ #ifndef _MSM_DRM_NOTIFY_H_
+ static int fb_notifier_callback(struct notifier_block *self,
+@@ -1459,17 +1558,11 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
+         if (ret)
+             FTS_ERROR("device-tree parse fail");
+ 
+-/*#ifdef (CONFIG_DRM)
+-
+-#if defined(CONFIG_DRM_PANEL)
+-        ret = drm_check_dt(ts_data->dev->of_node);
++        ret = fts_drm_check_dt(ts_data->dev->of_node, &ts_data->active_panel);
+         if (ret) {
+-            FTS_ERROR("parse drm-panel fail");
++            kfree_safe(ts_data->pdata);
++            return ret;
+         }
+-#endif
+-
+-#endif
+-* */
+     } else {
+         if (ts_data->dev->platform_data) {
+             memcpy(ts_data->pdata, ts_data->dev->platform_data, pdata_size);
+@@ -1625,6 +1718,21 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
+     register_early_suspend(&ts_data->early_suspend);
+ #endif
+ 
++    if (ts_data->active_panel) {
++        void *cookie = panel_event_notifier_register(
++            PANEL_EVENT_NOTIFICATION_PRIMARY,
++            PANEL_EVENT_NOTIFIER_CLIENT_PRIMARY_TOUCH,
++            ts_data->active_panel,
++            fts_ts_panel_notifier_callback,
++            ts_data);
++        if (!IS_ERR(cookie)) {
++            ts_data->notifier_cookie = cookie;
++            FTS_INFO("Registered panel_event_notifier successfully");
++        } else {
++            FTS_ERROR("panel_event_notifier_register fail: %ld", PTR_ERR(cookie));
++        }
++    }
++
+ /* 2020.12.7 longcheer chenshiyang add (xiaomi game mode) start */
+ 	if (ts_data->fts_tp_class == NULL) {
+ #ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+@@ -1708,6 +1816,11 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
+     fts_gesture_exit(ts_data);
+     fts_bus_exit(ts_data);
+ 
++    if (ts_data->notifier_cookie) {
++        panel_event_notifier_unregister(ts_data->notifier_cookie);
++        ts_data->notifier_cookie = NULL;
++    }
++
+     free_irq(ts_data->irq, ts_data);
+     input_unregister_device(ts_data->input_dev);
+ 
+@@ -1775,23 +1888,16 @@ static int fts_ts_suspend(struct device *dev)
+     fts_esdcheck_suspend();
+ #endif
+ 
+-    if (ts_data->gesture_mode) {
+-		if (!IS_ERR_OR_NULL(ts_data->vcc_i2c)) {
+-                ret = regulator_enable(ts_data->vcc_i2c);
+-                if (ret) {
+-                    FTS_ERROR("enable vcc_i2c regulator failed,ret=%d", ret);
+-                }
+-            }
+-        fts_gesture_suspend(ts_data);
+-    	} else if (ts_data->aod_changed) {
+-		if (!IS_ERR_OR_NULL(ts_data->vcc_i2c)) {
+-                ret = regulator_enable(ts_data->vcc_i2c);
+-                if (ret) {
+-                    FTS_ERROR("enable vcc_i2c regulator failed,ret=%d", ret);
+-                }
+-            }
++    if (ts_data->gesture_mode || ts_data->aod_changed) {
++        if (!ts_data->gesture_vcc_enabled && !IS_ERR_OR_NULL(ts_data->vcc_i2c)) {
++            ret = regulator_enable(ts_data->vcc_i2c);
++            if (ret)
++                FTS_ERROR("enable vcc_i2c regulator failed,ret=%d", ret);
++            else
++                ts_data->gesture_vcc_enabled = true;
++        }
+         fts_gesture_suspend(ts_data);
+-        } else {
++    } else {
+         fts_irq_disable();
+ 
+         FTS_INFO("make TP enter into sleep mode");
+@@ -1835,6 +1941,7 @@ static int fts_ts_resume(struct device *dev)
+ #endif
+         fts_reset_proc(200);
+     }
++    fts_gesture_vcc_release(ts_data);
+ 
+     fts_wait_tp_to_valid();
+     fts_ex_mode_recovery(ts_data);
+@@ -1905,6 +2012,13 @@ static void fts_init_touchmode_data(void)
+ 	xiaomi_touch_interfaces.touch_mode[Touch_Edge_Filter][SET_CUR_VALUE] = 0;
+ 	xiaomi_touch_interfaces.touch_mode[Touch_Edge_Filter][GET_CUR_VALUE] = 0;
+ 
++	/* Double-tap wake mode */
++	xiaomi_touch_interfaces.touch_mode[Touch_Doubletap_Mode][GET_MAX_VALUE] = 1;
++	xiaomi_touch_interfaces.touch_mode[Touch_Doubletap_Mode][GET_MIN_VALUE] = 0;
++	xiaomi_touch_interfaces.touch_mode[Touch_Doubletap_Mode][GET_DEF_VALUE] = 1;
++	xiaomi_touch_interfaces.touch_mode[Touch_Doubletap_Mode][SET_CUR_VALUE] = 1;
++	xiaomi_touch_interfaces.touch_mode[Touch_Doubletap_Mode][GET_CUR_VALUE] = 1;
++
+ 	for (i = 0; i < Touch_Mode_NUM; i++) {
+ 		FTS_INFO("mode:%d, set cur:%d, get cur:%d, def:%d min:%d max:%d",
+ 			 i,
+@@ -1925,7 +2039,7 @@ static int fts_set_cur_value(int fts_mode, int fts_value)
+ 	uint8_t temp_value = 0;
+ 	uint8_t ret = 0;
+ 	uint8_t reg_value = 0;
+-	if (fts_mode >= Touch_Mode_NUM && fts_mode < 0) {
++	if (fts_mode >= Touch_Mode_NUM || fts_mode < 0) {
+ 		FTS_ERROR("fts mode is error:%d", fts_mode);
+ 		return -EINVAL;
+ 	} else if (xiaomi_touch_interfaces.touch_mode[fts_mode][SET_CUR_VALUE] >
+@@ -2019,6 +2133,14 @@ static int fts_set_cur_value(int fts_mode, int fts_value)
+ 			FTS_INFO("temp_value:%d,aod_changed:%d",temp_value,fts_data->aod_changed);
+ 		}
+ 		break;
++	case Touch_Doubletap_Mode:
++		temp_value = xiaomi_touch_interfaces.touch_mode[Touch_Doubletap_Mode][SET_CUR_VALUE];
++		fts_data->gesture_mode = temp_value ? ENABLE : DISABLE;
++		xiaomi_touch_interfaces.touch_mode[fts_mode][GET_CUR_VALUE] =
++		    xiaomi_touch_interfaces.touch_mode[fts_mode][SET_CUR_VALUE];
++		FTS_INFO("Touch_Doubletap_Mode:%d, gesture_mode:%d",
++			 temp_value, fts_data->gesture_mode);
++		return 0;
+ 	default:
+ 		/* Don't support */
+ 		break;
+@@ -2044,7 +2166,8 @@ static int fts_set_cur_value(int fts_mode, int fts_value)
+ static int fts_get_mode_value(int mode, int value_type)
+ {
+ 	int value = -1;
+-	if (mode < Touch_Mode_NUM && mode >= 0)
++	if (mode < Touch_Mode_NUM && mode >= 0 &&
++	    value_type >= 0 && value_type < VALUE_TYPE_SIZE)
+ 		value = xiaomi_touch_interfaces.touch_mode[mode][value_type];
+ 	else
+ 		FTS_ERROR("don't support\n");
+@@ -2131,7 +2254,7 @@ static const struct dev_pm_ops fts_dev_pm_ops = {
+ * TP Driver
+ *****************************************************************************/
+ 
+-static int fts_ts_probe(struct i2c_client *client, const struct i2c_device_id *id)
++static int fts_ts_probe(struct i2c_client *client)
+ {
+     int ret = 0;
+     struct fts_ts_data *ts_data = NULL;
+@@ -2168,9 +2291,9 @@ static int fts_ts_probe(struct i2c_client *client, const struct i2c_device_id *i
+     return 0;
+ }
+ 
+-static int fts_ts_remove(struct i2c_client *client)
++static void fts_ts_remove(struct i2c_client *client)
+ {
+-    return fts_ts_remove_entry(i2c_get_clientdata(client));
++    fts_ts_remove_entry(i2c_get_clientdata(client));
+ }
+ 
+ static const struct i2c_device_id fts_ts_id[] = {
+diff --git a/tree/ft3418_i2c/focaltech_core.h b/tree/ft3418_i2c/focaltech_core.h
+index 07c375f..832fc5b 100644
+--- a/tree/ft3418_i2c/focaltech_core.h
++++ b/tree/ft3418_i2c/focaltech_core.h
+@@ -58,6 +58,8 @@
+ #include <linux/fs.h>
+ #include <linux/proc_fs.h>
+ #include <linux/version.h>
++#include <drm/drm_panel.h>
++#include <linux/soc/qcom/panel_event_notifier.h>
+ #include <linux/types.h>
+ #include <linux/sched.h>
+ #include <linux/kthread.h>
+@@ -226,6 +228,11 @@ struct fts_ts_data {
+ #elif defined(CONFIG_HAS_EARLYSUSPEND)
+     struct early_suspend early_suspend;
+ #endif
++    struct drm_panel *active_panel;
++    void *notifier_cookie;
++    struct proc_dir_entry *tp_gesture_proc;
++    bool irq_wake_enabled;
++    bool gesture_vcc_enabled;
+     int double_tap_pressed;
+     int single_tap_pressed;
+ 
+diff --git a/tree/ft3418_i2c/focaltech_flash.c b/tree/ft3418_i2c/focaltech_flash.c
+index bd1421d..ebc695d 100644
+--- a/tree/ft3418_i2c/focaltech_flash.c
++++ b/tree/ft3418_i2c/focaltech_flash.c
+@@ -1150,11 +1150,8 @@ static int fts_read_file(char *file_name, u8 **file_buf)
+     }
+ 
+     snprintf(file_path, FILE_NAME_LENGTH, "%s%s", FTS_FW_BIN_FILEPATH, file_name);
+-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0))
++    /* tapas: 7.3 removed filp_open_block; filp_open() is the one exported call. */
+     filp = filp_open(file_path, O_RDONLY, 0);
+-#else
+-    filp = filp_open_block(file_path, O_RDONLY, 0);
+-#endif
+     if (IS_ERR(filp)) {
+         FTS_ERROR("open %s file fail", file_path);
+         return -ENOENT;
+diff --git a/tree/ft3418_i2c/focaltech_gesture.c b/tree/ft3418_i2c/focaltech_gesture.c
+index 37aa6cf..9876225 100644
+--- a/tree/ft3418_i2c/focaltech_gesture.c
++++ b/tree/ft3418_i2c/focaltech_gesture.c
+@@ -100,8 +100,8 @@ static struct fts_gesture_st fts_gesture_data;
+ /*****************************************************************************
+ * Global variable or extern global variabls/functions
+ *****************************************************************************/
+-extern bool is_dt2w_sensor;
+-extern bool is_st2w_sensor;
++bool is_dt2w_sensor = false;
++bool is_st2w_sensor = false;
+ 
+ /*****************************************************************************
+ * Static function prototypes
+@@ -406,8 +406,12 @@ int fts_gesture_suspend(struct fts_ts_data *ts_data)
+     u8 state = 0xFF;
+ 
+     FTS_FUNC_ENTER();
+-    if (enable_irq_wake(ts_data->irq)) {
+-        FTS_DEBUG("enable_irq_wake(irq:%d) fail", ts_data->irq);
++    if (!ts_data->irq_wake_enabled) {
++        if (enable_irq_wake(ts_data->irq)) {
++            FTS_DEBUG("enable_irq_wake(irq:%d) fail", ts_data->irq);
++        } else {
++            ts_data->irq_wake_enabled = true;
++        }
+     }
+ 
+     for (i = 0; i < 5; i++) {
+@@ -439,8 +443,12 @@ int fts_gesture_resume(struct fts_ts_data *ts_data)
+     u8 state = 0xFF;
+ 
+     FTS_FUNC_ENTER();
+-    if (disable_irq_wake(ts_data->irq)) {
+-        FTS_DEBUG("disable_irq_wake(irq:%d) fail", ts_data->irq);
++    if (ts_data->irq_wake_enabled) {
++        if (disable_irq_wake(ts_data->irq)) {
++            FTS_DEBUG("disable_irq_wake(irq:%d) fail", ts_data->irq);
++        } else {
++            ts_data->irq_wake_enabled = false;
++        }
+     }
+ 
+     for (i = 0; i < 5; i++) {
+@@ -476,6 +484,52 @@ int fts_gesture_switch(struct input_dev *dev, unsigned int type, unsigned int co
+ 	return 0;
+ }
+ 
++static ssize_t fts_tp_gesture_read(struct file *file, char __user *buf,
++                                   size_t count, loff_t *ppos)
++{
++    char state[4];
++    int len;
++
++    if (!fts_data)
++        return -ENODEV;
++    len = scnprintf(state, sizeof(state), "%d\n", fts_data->gesture_mode ? 1 : 0);
++    return simple_read_from_buffer(buf, count, ppos, state, len);
++}
++
++static ssize_t fts_tp_gesture_write(struct file *file, const char __user *buf,
++                                    size_t count, loff_t *ppos)
++{
++    char kbuf[16];
++    size_t len;
++    bool en;
++
++    if (!fts_data || !fts_data->input_dev)
++        return -ENODEV;
++    if (!count)
++        return 0;
++
++    len = min(count, sizeof(kbuf) - 1);
++    if (copy_from_user(kbuf, buf, len))
++        return -EFAULT;
++    kbuf[len] = '\0';
++
++    if (kstrtobool(kbuf, &en)) {
++        FTS_ERROR("invalid tp_gesture value: %s", kbuf);
++        return -EINVAL;
++    }
++
++    mutex_lock(&fts_data->input_dev->mutex);
++    fts_data->gesture_mode = en ? ENABLE : DISABLE;
++    mutex_unlock(&fts_data->input_dev->mutex);
++    FTS_INFO("tp_gesture set gesture_mode=%d", fts_data->gesture_mode);
++    return count;
++}
++
++static const struct proc_ops fts_tp_gesture_proc_ops = {
++    .proc_read = fts_tp_gesture_read,
++    .proc_write = fts_tp_gesture_write,
++};
++
+ int fts_gesture_init(struct fts_ts_data *ts_data)
+ {
+     struct input_dev *input_dev = ts_data->input_dev;
+@@ -533,6 +587,11 @@ int fts_gesture_init(struct fts_ts_data *ts_data)
+ 
+     fts_create_gesture_sysfs(ts_data->dev);
+ 
++    ts_data->tp_gesture_proc = proc_create("tp_gesture", 0666, NULL,
++                                           &fts_tp_gesture_proc_ops);
++    if (!ts_data->tp_gesture_proc)
++        FTS_ERROR("create /proc/tp_gesture fail");
++
+     memset(&fts_gesture_data, 0, sizeof(struct fts_gesture_st));
+     ts_data->gesture_mode = FTS_GESTURE_EN;
+ 
+@@ -543,6 +602,10 @@ int fts_gesture_init(struct fts_ts_data *ts_data)
+ int fts_gesture_exit(struct fts_ts_data *ts_data)
+ {
+     FTS_FUNC_ENTER();
++    if (ts_data->tp_gesture_proc) {
++        proc_remove(ts_data->tp_gesture_proc);
++        ts_data->tp_gesture_proc = NULL;
++    }
+     sysfs_remove_group(&ts_data->dev->kobj, &fts_gesture_group);
+     FTS_FUNC_EXIT();
+     return 0;
+diff --git a/tree/goodix_berlin_driver/goodix_brl_fwupdate.c b/tree/goodix_berlin_driver/goodix_brl_fwupdate.c
+index f319ab7..1c04987 100644
+--- a/tree/goodix_berlin_driver/goodix_brl_fwupdate.c
++++ b/tree/goodix_berlin_driver/goodix_brl_fwupdate.c
+@@ -1039,7 +1039,7 @@ static ssize_t goodix_sysfs_update_en_store(
+ }
+ 
+ static ssize_t goodix_sysfs_fwimage_store(struct file *file,
+-		struct kobject *kobj, struct bin_attribute *attr,
++		struct kobject *kobj, const struct bin_attribute *attr,
+ 		char *buf, loff_t pos, size_t count)
+ {
+ 	struct firmware **fw = &goodix_fw_update_ctrl.fw_data.fw_sysfs;
+@@ -1328,7 +1328,7 @@ int goodix_fw_update_init(struct goodix_ts_core *core_data)
+ 	goodix_fw_update_ctrl.core_data = core_data;
+ 	goodix_fw_update_ctrl.mode = 0;
+ 
+-	strlcpy(goodix_fw_update_ctrl.fw_name, core_data->board_data.fw_name,
++	strscpy(goodix_fw_update_ctrl.fw_name, core_data->board_data.fw_name,
+ 		sizeof(goodix_fw_update_ctrl.fw_name));
+ 
+ 	ret = goodix_fw_sysfs_init(core_data, &goodix_fw_update_ctrl);
+diff --git a/tree/goodix_berlin_driver/goodix_brl_i2c.c b/tree/goodix_berlin_driver/goodix_brl_i2c.c
+index d4aa154..e1b7774 100644
+--- a/tree/goodix_berlin_driver/goodix_brl_i2c.c
++++ b/tree/goodix_berlin_driver/goodix_brl_i2c.c
+@@ -162,8 +162,7 @@ static void goodix_pdev_release(struct device *dev)
+ 	kfree(goodix_pdev);
+ }
+ 
+-static int goodix_i2c_probe(struct i2c_client *client,
+-	const struct i2c_device_id *dev_id)
++static int goodix_i2c_probe(struct i2c_client *client)
+ {
+ 	int ret = 0;
+ 
+@@ -225,10 +224,10 @@ static void goodix_i2c_remove(struct i2c_client *client)
+ 	platform_device_unregister(goodix_pdev);
+ }
+ #else
+-static int goodix_i2c_remove(struct i2c_client *client)
++static void goodix_i2c_remove(struct i2c_client *client)
+ {
+ 	platform_device_unregister(goodix_pdev);
+-	return 0;
++	return;
+ }
+ #endif
+ 
+diff --git a/tree/goodix_berlin_driver/goodix_brl_spi.c b/tree/goodix_berlin_driver/goodix_brl_spi.c
+index d246524..9eef202 100644
+--- a/tree/goodix_berlin_driver/goodix_brl_spi.c
++++ b/tree/goodix_berlin_driver/goodix_brl_spi.c
+@@ -270,10 +270,10 @@ err_pdev:
+ 	platform_device_unregister(goodix_pdev);
+ 	}
+ #else
+-	static int goodix_spi_remove(struct spi_device *spi)
++	static void goodix_spi_remove(struct spi_device *spi)
+ 	{
+ 	platform_device_unregister(goodix_pdev);
+-	return 0;
++	return;
+ 	}
+ #endif
+ 
+diff --git a/tree/goodix_berlin_driver/goodix_ts_core.c b/tree/goodix_berlin_driver/goodix_ts_core.c
+index 5783f0b..67c98ac 100644
+--- a/tree/goodix_berlin_driver/goodix_ts_core.c
++++ b/tree/goodix_berlin_driver/goodix_ts_core.c
+@@ -1069,7 +1069,7 @@ static int goodix_parse_dt(struct device_node *node,
+ 	if (!r) {
+ 		ts_info("avdd name from dt: %s", name_tmp);
+ 		if (strlen(name_tmp) < sizeof(board_data->avdd_name))
+-			strlcpy(board_data->avdd_name,
++			strscpy(board_data->avdd_name,
+ 				name_tmp, sizeof(board_data->avdd_name));
+ 		else
+ 			ts_info("invalied avdd name length: %ld > %ld",
+@@ -1082,7 +1082,7 @@ static int goodix_parse_dt(struct device_node *node,
+ 	if (!r) {
+ 		ts_info("iovdd name from dt: %s", name_tmp);
+ 		if (strlen(name_tmp) < sizeof(board_data->iovdd_name))
+-			strlcpy(board_data->iovdd_name,
++			strscpy(board_data->iovdd_name,
+ 				name_tmp, sizeof(board_data->iovdd_name));
+ 		else
+ 			ts_info("invalied iovdd name length: %ld > %ld",
+@@ -1094,12 +1094,12 @@ static int goodix_parse_dt(struct device_node *node,
+ 	r = of_property_read_string(node, "goodix,firmware-name", &name_tmp);
+ 	if (!r) {
+ 		ts_info("firmware name from dt: %s", name_tmp);
+-		strlcpy(board_data->fw_name,
++		strscpy(board_data->fw_name,
+ 				name_tmp, sizeof(board_data->fw_name));
+ 	} else {
+ 		ts_info("can't find firmware name, use default: %s",
+ 				TS_DEFAULT_FIRMWARE);
+-		strlcpy(board_data->fw_name,
++		strscpy(board_data->fw_name,
+ 				TS_DEFAULT_FIRMWARE,
+ 				sizeof(board_data->fw_name));
+ 	}
+@@ -1108,12 +1108,12 @@ static int goodix_parse_dt(struct device_node *node,
+ 	r = of_property_read_string(node, "goodix,config-name", &name_tmp);
+ 	if (!r) {
+ 		ts_info("config name from dt: %s", name_tmp);
+-		strlcpy(board_data->cfg_bin_name, name_tmp,
++		strscpy(board_data->cfg_bin_name, name_tmp,
+ 				sizeof(board_data->cfg_bin_name));
+ 	} else {
+ 		ts_info("can't find config name, use default: %s",
+ 				TS_DEFAULT_CFG_BIN);
+-		strlcpy(board_data->cfg_bin_name,
++		strscpy(board_data->cfg_bin_name,
+ 				TS_DEFAULT_CFG_BIN,
+ 				sizeof(board_data->cfg_bin_name));
+ 	}
+@@ -2399,6 +2399,11 @@ static irqreturn_t  goodix_irq_handler(int irq, void *data)
+ 	return IRQ_HANDLED;
+ }
+ 
++int __attribute__((weak)) qts_client_register(struct qts_vendor_data qts_vendor_data)
++{
++	return -ENODEV;
++}
++
+ static void goodix_ts_fill_qts_vendor_data(struct qts_vendor_data *qts_vendor_data,
+ 		 struct goodix_ts_core *core_data)
+ {
+@@ -2606,7 +2611,7 @@ err_out:
+ 	return ret;
+ }
+ 
+-static int goodix_ts_remove(struct platform_device *pdev)
++static void goodix_ts_remove(struct platform_device *pdev)
+ {
+ 	struct goodix_ts_core *core_data = platform_get_drvdata(pdev);
+ 	struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
+@@ -2641,7 +2646,7 @@ static int goodix_ts_remove(struct platform_device *pdev)
+ 		goodix_ts_power_off(core_data);
+ 	}
+ 
+-	return 0;
++	return;
+ }
+ 
+ #if defined(CONFIG_PM) && !defined(CONFIG_DRM)
+diff --git a/tree/goodix_berlin_driver/goodix_ts_core.h b/tree/goodix_berlin_driver/goodix_ts_core.h
+index debfdda..1e93a22 100644
+--- a/tree/goodix_berlin_driver/goodix_ts_core.h
++++ b/tree/goodix_berlin_driver/goodix_ts_core.h
+@@ -21,7 +21,7 @@
+ #include <linux/init.h>
+ #include <linux/firmware.h>
+ #include <linux/slab.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <linux/vmalloc.h>
+ #include <linux/kthread.h>
+ #include <linux/delay.h>
+diff --git a/tree/goodix_berlin_driver/goodix_ts_inspect.c b/tree/goodix_berlin_driver/goodix_ts_inspect.c
+index f230b3a..9052c27 100644
+--- a/tree/goodix_berlin_driver/goodix_ts_inspect.c
++++ b/tree/goodix_berlin_driver/goodix_ts_inspect.c
+@@ -2885,7 +2885,7 @@ static void goodix_put_test_result(struct goodix_ts_test *ts_test,
+ 		TS_RAWDATA_RESULT_MAX);
+ 	goodix_strncat(ts_test->test_info, "\n",
+ 		TS_RAWDATA_RESULT_MAX);
+-	strlcpy(info->result, ts_test->test_info, TS_RAWDATA_RESULT_MAX - 1);
++	strscpy(info->result, ts_test->test_info, TS_RAWDATA_RESULT_MAX - 1);
+ 
+ #ifdef SAVE_IN_CSV
+ 	/* save result to file */
+@@ -2911,7 +2911,7 @@ static int goodix_do_inspect(struct goodix_ts_core *cd, struct ts_rawdata_info *
+ 	ret = goodix_tptest_prepare(ts_test);
+ 	if (ret < 0) {
+ 		ts_err("Failed to prepare TP test, exit");
+-		strlcpy(info->result, "[FAIL]-0F-software reason\n",
++		strscpy(info->result, "[FAIL]-0F-software reason\n",
+ 				TS_RAWDATA_RESULT_MAX - 1);
+ 		goto exit_finish;
+ 	}
+diff --git a/tree/nt36xxx/nt36xxx.c b/tree/nt36xxx/nt36xxx.c
+index 0abb7b7..21779f3 100644
+--- a/tree/nt36xxx/nt36xxx.c
++++ b/tree/nt36xxx/nt36xxx.c
+@@ -1561,9 +1561,9 @@ static int nvt_ts_late_init(void)
+  * return:
+  *     Executive outcomes. 0---succeed. negative---failed
+  *******************************************************/
+-static int32_t nvt_ts_probe(struct i2c_client *client,
+-	const struct i2c_device_id *id)
++static int32_t nvt_ts_probe(struct i2c_client *client)
+ {
++	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+ 	int32_t ret = 0;
+ #if defined(CONFIG_DRM)
+ 	struct device_node *dp = client->dev.of_node;
+@@ -4191,7 +4191,7 @@ err_malloc_xbuf:
+  *	Executive outcomes. 0---succeed.
+  ******************************************************
+  */
+-static int32_t nvt_spi_remove(struct spi_device *client)
++static void nvt_spi_remove(struct spi_device *client)
+ {
+ 	struct nvt_spi_data_t *ts = nvt_spi_data;
+ 
+@@ -4267,7 +4267,7 @@ static int32_t nvt_spi_remove(struct spi_device *client)
+ 	kfree(ts);
+ 	ts = NULL;
+ 
+-	return 0;
++	return;
+ }
+ 
+ static void nvt_spi_shutdown(struct spi_device *client)
+diff --git a/tree/nt36xxx/nt36xxx_fw_update.c b/tree/nt36xxx/nt36xxx_fw_update.c
+index 22d58ce..5f893a9 100644
+--- a/tree/nt36xxx/nt36xxx_fw_update.c
++++ b/tree/nt36xxx/nt36xxx_fw_update.c
+@@ -971,7 +971,7 @@ int32_t nvt_check_flash_end_flag(void)
+ 	}
+ 
+ 	//buf[3:5] => NVT End Flag
+-	strlcpy(nvt_end_flag, &buf[3], sizeof(nvt_end_flag));
++	strscpy(nvt_end_flag, &buf[3], sizeof(nvt_end_flag));
+ 	NVT_LOG("nvt_end_flag=%s (%02X %02X %02X)\n", nvt_end_flag, buf[3], buf[4], buf[5]);
+ 
+ 	if ((memcmp(nvt_end_flag, "NVT", NVT_FLASH_END_FLAG_LEN) == 0) ||
+diff --git a/tree/pt/pt_core.c b/tree/pt/pt_core.c
+index f0be76f..9317954 100644
+--- a/tree/pt/pt_core.c
++++ b/tree/pt/pt_core.c
+@@ -7163,9 +7163,9 @@ static void pt_stop_wd_timer(struct pt_core_data *cd)
+ 	 * Ensure we wait until the watchdog timer
+ 	 * running on a different CPU finishes
+ 	 */
+-	del_timer_sync(&cd->watchdog_timer);
++	timer_delete_sync(&cd->watchdog_timer);
+ 	cancel_work_sync(&cd->watchdog_work);
+-	del_timer_sync(&cd->watchdog_timer);
++	timer_delete_sync(&cd->watchdog_timer);
+ 	cd->watchdog_enabled = 0;
+ 	pt_debug(cd->dev, DL_INFO, "%s: TTDL WD Stopped\n", __func__);
+ }
+@@ -9239,7 +9239,7 @@ int pt_pip2_exit_bl_(struct pt_core_data *cd, u8 *status_str, int buf_size)
+ 				rc = _pt_request_wait_for_enum_state(cd->dev,
+ 					4000, STARTUP_STATUS_FW_RESET_SENTINEL);
+ 				if (rc && load_status_str) {
+-					strlcpy(status_str, "No FW sentinel after BL",
++					strscpy(status_str, "No FW sentinel after BL",
+ 						sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 					goto exit;
+ 				}
+@@ -9268,7 +9268,7 @@ int pt_pip2_exit_bl_(struct pt_core_data *cd, u8 *status_str, int buf_size)
+ 					cd->startup_status);
+ 				if (load_status_str && !(cd->startup_status &
+ 				    STARTUP_STATUS_FW_OUT_OF_BOOT)) {
+-					strlcpy(status_str, "FW Stuck in Boot mode",
++					strscpy(status_str, "FW Stuck in Boot mode",
+ 						sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 					goto exit;
+ 				}
+@@ -9286,13 +9286,13 @@ int pt_pip2_exit_bl_(struct pt_core_data *cd, u8 *status_str, int buf_size)
+ 		}
+ 		if (load_status_str) {
+ 			if (rc == PIP2_RSP_ERR_INVALID_IMAGE)
+-				strlcpy(status_str, "Failed - Invalid image in FLASH",
++				strscpy(status_str, "Failed - Invalid image in FLASH",
+ 					sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 			else if (!rc)
+-				strlcpy(status_str, "Entered APP from BL mode",
++				strscpy(status_str, "Entered APP from BL mode",
+ 					sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 			else
+-				strlcpy(status_str, "Failed to enter APP from BL mode",
++				strscpy(status_str, "Failed to enter APP from BL mode",
+ 					sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 		}
+ 	} else if (mode == PT_MODE_OPERATIONAL) {
+@@ -9302,10 +9302,10 @@ int pt_pip2_exit_bl_(struct pt_core_data *cd, u8 *status_str, int buf_size)
+ 		rc = pt_poll_for_fw_exit_boot_mode(cd, 1500, &wait_time);
+ 		if (load_status_str) {
+ 			if (!rc)
+-				strlcpy(status_str, "Already in APP mode",
++				strscpy(status_str, "Already in APP mode",
+ 					sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 			else
+-				strlcpy(status_str, "Already in APP mode - FW stuck in Boot mode",
++				strscpy(status_str, "Already in APP mode - FW stuck in Boot mode",
+ 					sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 		}
+ 	} else if (rc || mode == PT_MODE_UNKNOWN) {
+@@ -9313,7 +9313,7 @@ int pt_pip2_exit_bl_(struct pt_core_data *cd, u8 *status_str, int buf_size)
+ 		cd->mode = mode;
+ 		mutex_unlock(&cd->system_lock);
+ 		if (load_status_str)
+-			strlcpy(status_str, "Failed to determine active mode",
++			strscpy(status_str, "Failed to determine active mode",
+ 				sizeof(*status_str)*PT_STATUS_STR_LEN);
+ 	}
+ 
+@@ -13430,7 +13430,7 @@ static void pt_watchdog_timer(unsigned long handle)
+  ******************************************************************************/
+ static void pt_watchdog_timer(struct timer_list *t)
+ {
+-	struct pt_core_data *cd = from_timer(cd, t, watchdog_timer);
++	struct pt_core_data *cd = timer_container_of(cd, t, watchdog_timer);
+ 	if (!cd)
+ 		return;
+ 
+@@ -15537,7 +15537,7 @@ static ssize_t pt_pip2_exit_bl_show(struct device *dev,
+ 	if (!rc && (!(cd->startup_status & STARTUP_STATUS_FW_OUT_OF_BOOT))) {
+ 		rc = pt_enum_with_dut(cd, false, &cd->startup_status);
+ 		if (!(cd->startup_status & STARTUP_STATUS_FW_OUT_OF_BOOT)) {
+-			strlcpy(status_str,
++			strscpy(status_str,
+ 			       "Already in APP mode - FW stuck in Boot mode", sizeof(status_str));
+ 		}
+ 	}
+@@ -16126,7 +16126,7 @@ static int pt_bist_bus_test(struct device *dev, u8 *net_toggled, u8 *err_str)
+ 		pt_debug(dev, DL_ERROR,
+ 			"%s: BUS Test - Failed to send VER cmd\n", __func__);
+ 		*net_toggled = 0;
+-		strlcpy(err_str,
++		strscpy(err_str,
+ 			"- Write failed, bus open or shorted or DUT in reset", PT_ERR_STR_SIZE);
+ 		goto exit_enable_irq;
+ 	}
+@@ -16138,7 +16138,7 @@ static int pt_bist_bus_test(struct device *dev, u8 *net_toggled, u8 *err_str)
+ 		*net_toggled = 0;
+ 		pt_debug(dev, DL_INFO, "%s: BUS Read Failed, 0 bytes read\n",
+ 			__func__);
+-		strlcpy(err_str,
++		strscpy(err_str,
+ 			"- Bus open, shorted or DUT in reset", PT_ERR_STR_SIZE);
+ 		rc = -EIO;
+ 		goto exit_enable_irq;
+@@ -16155,7 +16155,7 @@ static int pt_bist_bus_test(struct device *dev, u8 *net_toggled, u8 *err_str)
+ 				pt_debug(dev, DL_INFO,
+ 					"%s: BUS Read Failed, %d bytes read\n",
+ 					__func__, bytes_read);
+-				strlcpy(err_str,
++				strscpy(err_str,
+ 					"- Bus open, shorted or DUT in reset", PT_ERR_STR_SIZE);
+ 			}
+ 		}
+@@ -16257,7 +16257,7 @@ static int pt_bist_irq_test(struct device *dev,
+ 		if (rc) {
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s Failed to enter BL\n", __func__);
+-			strlcpy(err_str,
++			strscpy(err_str,
+ 				"- likely shorted to GND or FW holding it.", PT_ERR_STR_SIZE);
+ 			*irq_toggled = 0;
+ 			goto exit;
+@@ -16278,7 +16278,7 @@ static int pt_bist_irq_test(struct device *dev,
+ 			 * error string, slim chance but the XRES test below may
+ 			 * show the IRQ is actually working.
+ 			 */
+-			strlcpy(err_str, "- likely shorted to GND.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- likely shorted to GND.", PT_ERR_STR_SIZE);
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s: %s, count=%d bytes_read=%d\n",
+ 				__func__, err_str, count, bytes_read);
+@@ -16292,7 +16292,7 @@ static int pt_bist_irq_test(struct device *dev,
+ 		}
+ 	}
+ 	if (pt_check_irq_asserted(cd)) {
+-		strlcpy(err_str, "- likely shorted to GND", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- likely shorted to GND", PT_ERR_STR_SIZE);
+ 		rc = -EIO;
+ 		*irq_toggled = 0;
+ 		goto exit;
+@@ -16312,7 +16312,7 @@ static int pt_bist_irq_test(struct device *dev,
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s Failed to enter BL\n", __func__);
+ 			*irq_toggled = 0;
+-			strlcpy(err_str, "- likely open or shorted to VDDI.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- likely open or shorted to VDDI.", PT_ERR_STR_SIZE);
+ 			goto exit;
+ 		}
+ 		/*
+@@ -16332,7 +16332,7 @@ static int pt_bist_irq_test(struct device *dev,
+ 			 * error string, slim chance but the XRES test below may
+ 			 * show the IRQ is actually working.
+ 			 */
+-			strlcpy(err_str, "- likely open or shorted to VDDI.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- likely open or shorted to VDDI.", PT_ERR_STR_SIZE);
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s: request_active_pip_prot failed\n",
+ 				__func__);
+@@ -16402,7 +16402,7 @@ static int pt_bist_xres_test(struct device *dev,
+ 	pt_debug(dev, DL_DEBUG, "%s: Startup Status Reset\n", __func__);
+ 
+ 	if ((!pdata->core_pdata->rst_gpio) || (!pdata->core_pdata->xres)) {
+-		strlcpy(err_str, "- Net not configured or available", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- Net not configured or available", PT_ERR_STR_SIZE);
+ 		rc = -ENODEV;
+ 		goto exit;
+ 	}
+@@ -16435,7 +16435,7 @@ static int pt_bist_xres_test(struct device *dev,
+ 		pt_debug(cd->dev, DL_ERROR,
+ 			"%s: TMO waiting for sentinel\n", __func__);
+ 		*xres_toggled = 0;
+-		strlcpy(err_str, "- likely open. (No Reset Sentinel)", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- likely open. (No Reset Sentinel)", PT_ERR_STR_SIZE);
+ 
+ 		/*
+ 		 * Possibly bad FW, Try entering BL and wait for reset sentinel.
+@@ -16452,7 +16452,7 @@ static int pt_bist_xres_test(struct device *dev,
+ 			pt_debug(dev, DL_ERROR, "%s Failed to enter BL\n",
+ 				__func__);
+ 			*xres_toggled = 0;
+-			strlcpy(err_str, "- likely open or shorted to VDDI.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- likely open or shorted to VDDI.", PT_ERR_STR_SIZE);
+ 			goto exit;
+ 		} else {
+ 			/* Wait for the BL sentinel */
+@@ -16464,7 +16464,7 @@ static int pt_bist_xres_test(struct device *dev,
+ 					"%s: TMO waiting for BL sentinel\n",
+ 					__func__);
+ 				*xres_toggled = 0;
+-				strlcpy(err_str,
++				strscpy(err_str,
+ 					"- likely open or shorted to VDDI.", PT_ERR_STR_SIZE);
+ 				rc = -ETIME;
+ 				goto exit;
+@@ -16502,7 +16502,7 @@ static int pt_bist_xres_test(struct device *dev,
+ 		pt_debug(dev, DL_INFO, "%s: TP_XRES BIST soft reset rc=%d",
+ 			__func__, rc);
+ 		if (rc) {
+-			strlcpy(err_str, "- likely open.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- likely open.", PT_ERR_STR_SIZE);
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s: Hard reset failed, soft reset failed %s\n",
+ 				__func__, err_str);
+@@ -16510,18 +16510,18 @@ static int pt_bist_xres_test(struct device *dev,
+ 		}
+ 		if (cd->startup_status & STARTUP_STATUS_BL_RESET_SENTINEL ||
+ 		    cd->startup_status & STARTUP_STATUS_FW_RESET_SENTINEL) {
+-			strlcpy(err_str,
++			strscpy(err_str,
+ 				"- likely open or stuck high, soft reset OK", PT_ERR_STR_SIZE);
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s: Hard reset failed, soft reset passed-%s\n",
+ 				__func__, err_str);
+ 		} else if (cd->startup_status == 0) {
+-			strlcpy(err_str, "- likely stuck high.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- likely stuck high.", PT_ERR_STR_SIZE);
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s: Hard reset failed, soft reset failed-%s\n",
+ 				__func__, err_str);
+ 		} else {
+-			strlcpy(err_str, "- open or stuck.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- open or stuck.", PT_ERR_STR_SIZE);
+ 			pt_debug(dev, DL_ERROR,
+ 				"%s: Hard and Soft reset failed - %s\n",
+ 				__func__, err_str);
+@@ -16579,7 +16579,7 @@ static int pt_bist_slave_irq_test(struct device *dev,
+ 	if (rc) {
+ 		pt_debug(cd->dev, DL_ERROR, "%s: Error entering BL rc=%d\n",
+ 			__func__, rc);
+-		strlcpy(err_str, "- State could not be determined.", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- State could not be determined.", PT_ERR_STR_SIZE);
+ 		goto exit;
+ 	}
+ 
+@@ -16599,13 +16599,13 @@ static int pt_bist_slave_irq_test(struct device *dev,
+ 			detected = read_buf[PIP2_RESP_BODY_OFFSET + 2] &
+ 					SLAVE_DETECT_MASK;
+ 		} else {
+-			strlcpy(err_str, "- State could not be determined", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- State could not be determined", PT_ERR_STR_SIZE);
+ 			rc = -EPERM;
+ 		}
+ 	} else {
+ 		pt_debug(cd->dev, DL_ERROR, "%s: STATUS cmd failure\n",
+ 			__func__);
+-		strlcpy(err_str, "- State could not be determined.", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- State could not be determined.", PT_ERR_STR_SIZE);
+ 		goto exit;
+ 	}
+ 
+@@ -16629,7 +16629,7 @@ static int pt_bist_slave_irq_test(struct device *dev,
+ 	} else {
+ 		pt_debug(cd->dev, DL_ERROR,
+ 			"%s: GET_LAST_ERRNO cmd failure\n", __func__);
+-		strlcpy(err_str, "- stuck, likely shorted to GND.", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- stuck, likely shorted to GND.", PT_ERR_STR_SIZE);
+ 	}
+ 
+ exit:
+@@ -16723,7 +16723,7 @@ static int pt_bist_slave_xres_test(struct device *dev,
+ 		 * error.
+ 		 */
+ 		if (!slave_detect)
+-			strlcpy(err_str, "- likely open.", PT_ERR_STR_SIZE);
++			strscpy(err_str, "- likely open.", PT_ERR_STR_SIZE);
+ 		else
+ 			scnprintf(err_str, PT_ERR_STR_SIZE, "%s 0x%02X",
+ 				"- likely open or an IRQ issue. Boot Error:",
+@@ -16775,7 +16775,7 @@ static int pt_bist_slave_bus_test(struct device *dev,
+ 	if (rc) {
+ 		pt_debug(cd->dev, DL_ERROR, "%s: Error entering BL rc=%d\n",
+ 			__func__, rc);
+-		strlcpy(err_str, "- State could not be determined.", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- State could not be determined.", PT_ERR_STR_SIZE);
+ 		goto exit;
+ 	}
+ 
+@@ -16786,7 +16786,7 @@ static int pt_bist_slave_bus_test(struct device *dev,
+ 		bus_toggled = false;
+ 		pt_debug(dev, DL_ERROR,
+ 			"%s Failed to open bin file\n", __func__);
+-		strlcpy(err_str, "- Bus open, shorted or DUT in reset", PT_ERR_STR_SIZE);
++		strscpy(err_str, "- Bus open, shorted or DUT in reset", PT_ERR_STR_SIZE);
+ 		goto exit;
+ 	} else {
+ 		bus_toggled = true;
+@@ -18301,7 +18301,7 @@ error_after_sysfs_create:
+ 
+ error_after_startup:
+ 	pr_err("%s PARADE error_after_startup\n", __func__);
+-	del_timer(&cd->watchdog_timer);
++	timer_delete(&cd->watchdog_timer);
+ 	if (cd->cpdata->setup_irq)
+ 		cd->cpdata->setup_irq(cd->cpdata, PT_MT_IRQ_FREE, dev);
+ error_setup_irq:
+diff --git a/tree/pt/pt_i2c.c b/tree/pt/pt_i2c.c
+index 6e70fc1..6f8beba 100644
+--- a/tree/pt/pt_i2c.c
++++ b/tree/pt/pt_i2c.c
+@@ -197,7 +197,7 @@ static int pt_i2c_probe(struct i2c_client *client,
+ 		return -EIO;
+ 	}
+ #ifdef CONFIG_TOUCHSCREEN_PARADE_DEVICETREE_SUPPORT
+-	match = of_match_device(of_match_ptr(pt_i2c_of_match), dev);
++	match = of_match_node(of_match_ptr(pt_i2c_of_match), (dev)->of_node);
+ 	if (match) {
+ 		rc = pt_devtree_create_and_get_pdata(dev);
+ 		if (rc < 0)
+@@ -223,7 +223,7 @@ static int pt_i2c_probe(struct i2c_client *client,
+  * PARAMETERS:
+  *      *client - pointer to i2c client structure
+  ******************************************************************************/
+-static int pt_i2c_remove(struct i2c_client *client)
++static void pt_i2c_remove(struct i2c_client *client)
+ {
+ #ifdef CONFIG_TOUCHSCREEN_PARADE_DEVICETREE_SUPPORT
+ 	const struct of_device_id *match;
+@@ -234,12 +234,12 @@ static int pt_i2c_remove(struct i2c_client *client)
+ 	pt_release(cd);
+ 
+ #ifdef CONFIG_TOUCHSCREEN_PARADE_DEVICETREE_SUPPORT
+-	match = of_match_device(of_match_ptr(pt_i2c_of_match), dev);
++	match = of_match_node(of_match_ptr(pt_i2c_of_match), (dev)->of_node);
+ 	if (match)
+ 		pt_devtree_clean_pdata(dev);
+ #endif
+ 
+-	return 0;
++	return;
+ }
+ /*******************************************************************************
+  * FUNCTION: pt_i2c_shutdown
+@@ -260,7 +260,7 @@ void pt_i2c_shutdown(struct i2c_client *client)
+ 	pt_release(cd);
+ 
+ #ifdef CONFIG_TOUCHSCREEN_PARADE_DEVICETREE_SUPPORT
+-	match = of_match_device(of_match_ptr(pt_i2c_of_match), dev);
++	match = of_match_node(of_match_ptr(pt_i2c_of_match), (dev)->of_node);
+ 	if (match)
+ 		pt_devtree_clean_pdata(dev);
+ #endif
+diff --git a/tree/pt/pt_regs.h b/tree/pt/pt_regs.h
+index e80bd88..7c50b3d 100644
+--- a/tree/pt/pt_regs.h
++++ b/tree/pt/pt_regs.h
+@@ -58,7 +58,7 @@
+ #include <drm/drm_panel.h>
+ #endif
+ 
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
+ #include <linux/err.h>
+diff --git a/tree/pt/pt_spi.c b/tree/pt/pt_spi.c
+index d8db405..cf286b8 100644
+--- a/tree/pt/pt_spi.c
++++ b/tree/pt/pt_spi.c
+@@ -306,7 +306,7 @@ static int pt_spi_probe(struct spi_device *spi)
+ 	}
+ 
+ #ifdef CONFIG_TOUCHSCREEN_PARADE_DEVICETREE_SUPPORT
+-	match = of_match_device(of_match_ptr(pt_spi_of_match), dev);
++	match = of_match_node(of_match_ptr(pt_spi_of_match), (dev)->of_node);
+ 	if (match) {
+ 		rc = pt_devtree_create_and_get_pdata(dev);
+ 		if (rc < 0)
+@@ -345,7 +345,7 @@ static int pt_spi_probe(struct spi_device *spi)
+  * PARAMETERS:
+  *      *spi - pointer to spi device structure
+  ******************************************************************************/
+-static int pt_spi_remove(struct spi_device *spi)
++static void pt_spi_remove(struct spi_device *spi)
+ {
+ #ifdef CONFIG_TOUCHSCREEN_PARADE_DEVICETREE_SUPPORT
+ 	const struct of_device_id *match;
+@@ -360,12 +360,12 @@ static int pt_spi_remove(struct spi_device *spi)
+ 	pt_release(cd);
+ 
+ #ifdef CONFIG_TOUCHSCREEN_PARADE_DEVICETREE_SUPPORT
+-	match = of_match_device(of_match_ptr(pt_spi_of_match), dev);
++	match = of_match_node(of_match_ptr(pt_spi_of_match), (dev)->of_node);
+ 	if (match)
+ 		pt_devtree_clean_pdata(dev);
+ #endif
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct spi_device_id pt_spi_id[] = {
+diff --git a/tree/raydium/raydium_driver.c b/tree/raydium/raydium_driver.c
+index 07f377c..a63165f 100644
+--- a/tree/raydium/raydium_driver.c
++++ b/tree/raydium/raydium_driver.c
+@@ -2613,7 +2613,7 @@ if (active_panel)
+ 	LOGD(LOG_INFO, "[touch] %s: done\n", __func__);
+ }
+ 
+-static int raydium_ts_remove(struct i2c_client *client)
++static void raydium_ts_remove(struct i2c_client *client)
+ {
+ 
+ 	LOGD(LOG_INFO, "[touch] %s: start\n", __func__);
+@@ -2660,7 +2660,7 @@ if (active_panel)
+ 
+ 	i2c_set_clientdata(client, NULL);
+ 	LOGD(LOG_INFO, "[touch] %s: done\n", __func__);
+-	return 0;
++	return;
+ }
+ 
+ static const struct i2c_device_id raydium_ts_id[] = {
+diff --git a/tree/raydium/raydium_sysfs.c b/tree/raydium/raydium_sysfs.c
+index 342f99e..1d86324 100644
+--- a/tree/raydium/raydium_sysfs.c
++++ b/tree/raydium/raydium_sysfs.c
+@@ -722,7 +722,7 @@ static ssize_t raydium_i2c_pda2_page_store(struct device *dev,
+ 	free_temp_buf = temp_buf;
+ 	free_token = token;
+ 
+-	strlcpy(temp_buf, p_i8_buf, count);
++	strscpy(temp_buf, p_i8_buf, count);
+ 
+ 	token = strsep(&temp_buf, delim);
+ 
+@@ -855,7 +855,7 @@ static ssize_t raydium_i2c_raw_data_store(struct device *dev,
+ 	free_temp_buf = temp_buf;
+ 	free_token = token;
+ 
+-	strlcpy(temp_buf, p_i8_buf, count);
++	strscpy(temp_buf, p_i8_buf, count);
+ 
+ 	token = strsep(&temp_buf, delim);
+ 
+@@ -1035,7 +1035,7 @@ static ssize_t raydium_i2c_pda_access_store(struct device *dev,
+ 	free_temp_buf = temp_buf;
+ 	free_token = token;
+ 
+-	strlcpy(temp_buf, p_i8_buf, count);
++	strscpy(temp_buf, p_i8_buf, count);
+ 
+ 	token = strsep(&temp_buf, delim);
+ 
+@@ -1102,7 +1102,7 @@ static ssize_t raydium_i2c_pda_access_via_pda2_store(struct device *dev,
+ 	free_temp_buf = temp_buf;
+ 	free_token = token;
+ 
+-	strlcpy(temp_buf, p_i8_buf, count);
++	strscpy(temp_buf, p_i8_buf, count);
+ 
+ 	token = strsep(&temp_buf, delim);
+ 
+@@ -1225,7 +1225,7 @@ static ssize_t raydium_i2c_pda2_access_store(struct device *dev,
+ 	free_temp_buf = temp_buf;
+ 	free_token = token;
+ 
+-	strlcpy(temp_buf, p_i8_buf, count);
++	strscpy(temp_buf, p_i8_buf, count);
+ 
+ 	token = strsep(&temp_buf, delim);
+ 
+diff --git a/tree/st/fts.c b/tree/st/fts.c
+index f6d8323..45f99cc 100644
+--- a/tree/st/fts.c
++++ b/tree/st/fts.c
+@@ -4444,8 +4444,7 @@ static int fts_interrupt_install(struct fts_ts_info *info)
+ 
+ #ifdef FTS_USE_POLLING_MODE
+ 	logError(0, "%s Polling Mode\n");
+-	hrtimer_init(&info->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	info->timer.function = fts_timer_func;
++	hrtimer_setup(&info->timer, fts_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	hrtimer_start(&info->timer, ktime_set(1, 0), HRTIMER_MODE_REL);
+ #else
+ #ifdef CONFIG_ARCH_QTI_VM
+@@ -5807,7 +5806,7 @@ static int fts_probe_internal(struct i2c_client *client,
+ 	}
+ 
+ 	/* I2C cmd */
+-	fts_cmd_class = class_create(THIS_MODULE, FTS_TS_DRV_NAME);
++	fts_cmd_class = class_create(FTS_TS_DRV_NAME);
+ 
+ #ifdef SCRIPTLESS
+ 	info->i2c_cmd_dev = device_create(fts_cmd_class,
+@@ -5867,7 +5866,7 @@ static int fts_probe_internal(struct i2c_client *client,
+ 		goto ProbeErrorExit_11;
+ 	}
+ 
+-	info->aoi_class = class_create(THIS_MODULE, "android_touch");
++	info->aoi_class = class_create("android_touch");
+ 	if (info->aoi_class) {
+ 		info->aoi_dev = device_create(info->aoi_class,
+ 			NULL, DCHIP_ID_0, info, "touch");
+@@ -5960,7 +5959,7 @@ static int fts_probe(struct i2c_client *client, const struct i2c_device_id *idp)
+ 	return fts_probe_internal(client, idp);
+ }
+ 
+-static int fts_remove(struct i2c_client *client)
++static void fts_remove(struct i2c_client *client)
+ {
+ 	struct fts_ts_info *info = i2c_get_clientdata(client);
+ 
+@@ -6037,7 +6036,7 @@ static int fts_remove(struct i2c_client *client)
+ 	kfree(info);
+ 
+ 	device_init_wakeup(&client->dev, false);
+-	return OK;
++	return;
+ }
+ 
+ static const struct of_device_id fts_of_match_table[] = {
+diff --git a/tree/st/fts_lib/ftsCompensation.c b/tree/st/fts_lib/ftsCompensation.c
+index 2bffaa9..1ceed78 100644
+--- a/tree/st/fts_lib/ftsCompensation.c
++++ b/tree/st/fts_lib/ftsCompensation.c
+@@ -40,7 +40,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/serio.h>
+diff --git a/tree/st/fts_lib/ftsFlash.c b/tree/st/fts_lib/ftsFlash.c
+index 9fc3926..6c7a44e 100644
+--- a/tree/st/fts_lib/ftsFlash.c
++++ b/tree/st/fts_lib/ftsFlash.c
+@@ -41,7 +41,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/serio.h>
+diff --git a/tree/st/fts_lib/ftsFrame.c b/tree/st/fts_lib/ftsFrame.c
+index ffcf349..8c73945 100644
+--- a/tree/st/fts_lib/ftsFrame.c
++++ b/tree/st/fts_lib/ftsFrame.c
+@@ -40,7 +40,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/serio.h>
+diff --git a/tree/st/fts_lib/ftsIO.c b/tree/st/fts_lib/ftsIO.c
+index ba0fb18..c3bc199 100644
+--- a/tree/st/fts_lib/ftsIO.c
++++ b/tree/st/fts_lib/ftsIO.c
+@@ -41,7 +41,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/serio.h>
+diff --git a/tree/st/fts_lib/ftsTest.c b/tree/st/fts_lib/ftsTest.c
+index baa0772..7ed769c 100644
+--- a/tree/st/fts_lib/ftsTest.c
++++ b/tree/st/fts_lib/ftsTest.c
+@@ -41,7 +41,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/serio.h>
+diff --git a/tree/st/fts_lib/ftsTime.c b/tree/st/fts_lib/ftsTime.c
+index 88d03dc..4e810d7 100644
+--- a/tree/st/fts_lib/ftsTime.c
++++ b/tree/st/fts_lib/ftsTime.c
+@@ -40,7 +40,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/serio.h>
+diff --git a/tree/st/fts_lib/ftsTool.c b/tree/st/fts_lib/ftsTool.c
+index 6dac5b1..c611e47 100644
+--- a/tree/st/fts_lib/ftsTool.c
++++ b/tree/st/fts_lib/ftsTool.c
+@@ -41,7 +41,7 @@
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/serio.h>
+@@ -660,7 +660,7 @@ char *printHex(char *label, u8 *buff, int count)
+ 	len = (offset + 3 * count) + 2;
+ 	result = (char *)kmalloc_array(len, sizeof(char), GFP_KERNEL);
+ 	if (result != NULL) {
+-		strlcpy(result, label, len);
++		strscpy(result, label, len);
+ 		for (i = 0; i < count; i++)
+ 			snprintf(&result[offset + i * 3], 4, "%02X ", buff[i]);
+ 		strlcat(result, "\n", len);
+diff --git a/tree/synaptics_dsx/synaptics_dsx_core.c b/tree/synaptics_dsx/synaptics_dsx_core.c
+index 065cdbb..9018d60 100644
+--- a/tree/synaptics_dsx/synaptics_dsx_core.c
++++ b/tree/synaptics_dsx/synaptics_dsx_core.c
+@@ -4655,7 +4655,7 @@ err_drm_init_wait:
+ 	kfree(rmi4_data);
+ }
+ 
+-static int synaptics_rmi4_remove(struct platform_device *pdev)
++static void synaptics_rmi4_remove(struct platform_device *pdev)
+ {
+ 	unsigned char attr_count;
+ 	struct synaptics_rmi4_data *rmi4_data = platform_get_drvdata(pdev);
+@@ -4736,7 +4736,7 @@ static int synaptics_rmi4_remove(struct platform_device *pdev)
+ 
+ 	kfree(rmi4_data);
+ 
+-	return 0;
++	return;
+ }
+ 
+ #ifdef CONFIG_DRM
+diff --git a/tree/synaptics_dsx/synaptics_dsx_i2c.c b/tree/synaptics_dsx/synaptics_dsx_i2c.c
+index bc37323..b229347 100644
+--- a/tree/synaptics_dsx/synaptics_dsx_i2c.c
++++ b/tree/synaptics_dsx/synaptics_dsx_i2c.c
+@@ -617,11 +617,11 @@ static int synaptics_rmi4_i2c_probe(struct i2c_client *client,
+ 	return 0;
+ }
+ 
+-static int synaptics_rmi4_i2c_remove(struct i2c_client *client)
++static void synaptics_rmi4_i2c_remove(struct i2c_client *client)
+ {
+ 	platform_device_unregister(synaptics_dsx_i2c_device);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct i2c_device_id synaptics_rmi4_id_table[] = {
+diff --git a/tree/synaptics_dsx/synaptics_dsx_rmi_dev.c b/tree/synaptics_dsx/synaptics_dsx_rmi_dev.c
+index ca366d0..4bd9546 100644
+--- a/tree/synaptics_dsx/synaptics_dsx_rmi_dev.c
++++ b/tree/synaptics_dsx/synaptics_dsx_rmi_dev.c
+@@ -787,7 +787,7 @@ static int rmidev_create_device_class(void)
+ 	if (rmidev_device_class != NULL)
+ 		return 0;
+ 
+-	rmidev_device_class = class_create(THIS_MODULE, DEVICE_CLASS_NAME);
++	rmidev_device_class = class_create(DEVICE_CLASS_NAME);
+ 
+ 	if (IS_ERR(rmidev_device_class)) {
+ 		pr_err("%s: Failed to create /dev/%s\n",
+diff --git a/tree/synaptics_dsx/synaptics_dsx_rmi_hid_i2c.c b/tree/synaptics_dsx/synaptics_dsx_rmi_hid_i2c.c
+index 135dd81..05feeea 100644
+--- a/tree/synaptics_dsx/synaptics_dsx_rmi_hid_i2c.c
++++ b/tree/synaptics_dsx/synaptics_dsx_rmi_hid_i2c.c
+@@ -930,7 +930,7 @@ static int synaptics_rmi4_i2c_probe(struct i2c_client *client,
+ 	return 0;
+ }
+ 
+-static int synaptics_rmi4_i2c_remove(struct i2c_client *client)
++static void synaptics_rmi4_i2c_remove(struct i2c_client *client)
+ {
+ 	if (buffer.read_size)
+ 		kfree(buffer.read);
+@@ -940,7 +940,7 @@ static int synaptics_rmi4_i2c_remove(struct i2c_client *client)
+ 
+ 	platform_device_unregister(synaptics_dsx_i2c_device);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct i2c_device_id synaptics_rmi4_id_table[] = {
+diff --git a/tree/synaptics_dsx/synaptics_dsx_spi.c b/tree/synaptics_dsx/synaptics_dsx_spi.c
+index 7e95781..6b5ad85 100644
+--- a/tree/synaptics_dsx/synaptics_dsx_spi.c
++++ b/tree/synaptics_dsx/synaptics_dsx_spi.c
+@@ -641,11 +641,11 @@ static int synaptics_rmi4_spi_probe(struct spi_device *spi)
+ 	return 0;
+ }
+ 
+-static int synaptics_rmi4_spi_remove(struct spi_device *spi)
++static void synaptics_rmi4_spi_remove(struct spi_device *spi)
+ {
+ 	platform_device_unregister(synaptics_dsx_spi_device);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct spi_device_id synaptics_rmi4_id_table[] = {
+diff --git a/tree/synaptics_dsx/synaptics_dsx_test_reporting.c b/tree/synaptics_dsx/synaptics_dsx_test_reporting.c
+index b4c4cc7..6ed9862 100644
+--- a/tree/synaptics_dsx/synaptics_dsx_test_reporting.c
++++ b/tree/synaptics_dsx/synaptics_dsx_test_reporting.c
+@@ -5121,8 +5121,7 @@ static int synaptics_rmi4_test_init(struct synaptics_rmi4_data *rmi4_data)
+ 			create_singlethread_workqueue("test_report_workqueue");
+ 	INIT_WORK(&f54->test_report_work, test_report_work);
+ 
+-	hrtimer_init(&f54->watchdog, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	f54->watchdog.function = test_get_report_timeout;
++	hrtimer_setup(&f54->watchdog, test_get_report_timeout, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 	INIT_WORK(&f54->timeout_work, test_timeout_work);
+ 
+ 	mutex_init(&f54->status_mutex);
+diff --git a/tree/synaptics_tcm/synaptics_tcm_core.c b/tree/synaptics_tcm/synaptics_tcm_core.c
+index 1f4a058..e3d5583 100644
+--- a/tree/synaptics_tcm/synaptics_tcm_core.c
++++ b/tree/synaptics_tcm/synaptics_tcm_core.c
+@@ -3689,7 +3689,7 @@ err_enable_irq:
+ }
+ 
+ 
+-static int syna_tcm_remove(struct platform_device *pdev)
++static void syna_tcm_remove(struct platform_device *pdev)
+ {
+ 	int idx;
+ 	struct syna_tcm_module_handler *mod_handler;
+@@ -3780,7 +3780,7 @@ static int syna_tcm_remove(struct platform_device *pdev)
+ 
+ 	kfree(tcm_hcd);
+ 
+-	return 0;
++	return;
+ }
+ 
+ #ifdef CONFIG_PM
+diff --git a/tree/synaptics_tcm/synaptics_tcm_device.c b/tree/synaptics_tcm/synaptics_tcm_device.c
+index 963e299..e2b5a41 100644
+--- a/tree/synaptics_tcm/synaptics_tcm_device.c
++++ b/tree/synaptics_tcm/synaptics_tcm_device.c
+@@ -500,7 +500,7 @@ static int device_create_class(void)
+ 	if (device_hcd->class != NULL)
+ 		return 0;
+ 
+-	device_hcd->class = class_create(THIS_MODULE, PLATFORM_DRIVER_NAME);
++	device_hcd->class = class_create(PLATFORM_DRIVER_NAME);
+ 
+ 	if (IS_ERR(device_hcd->class)) {
+ 		LOGE(tcm_hcd->pdev->dev.parent,
+diff --git a/tree/synaptics_tcm/synaptics_tcm_i2c.c b/tree/synaptics_tcm/synaptics_tcm_i2c.c
+index 5783839..a162dbc 100644
+--- a/tree/synaptics_tcm/synaptics_tcm_i2c.c
++++ b/tree/synaptics_tcm/synaptics_tcm_i2c.c
+@@ -404,8 +404,7 @@ static int syna_tcm_check_default_tp(struct device_node *dt, const char *prop)
+ 	return ret;
+ }
+ 
+-static int syna_tcm_i2c_probe(struct i2c_client *i2c,
+-		const struct i2c_device_id *dev_id)
++static int syna_tcm_i2c_probe(struct i2c_client *i2c)
+ {
+ 	int retval;
+ 	struct device_node *dt = i2c->dev.of_node;
+@@ -475,13 +474,13 @@ static void syna_tcm_i2c_remove(struct i2c_client *i2c)
+ 	platform_device_unregister(syna_tcm_i2c_device);
+ }
+ #else
+-static int syna_tcm_i2c_remove(struct i2c_client *i2c)
++static void syna_tcm_i2c_remove(struct i2c_client *i2c)
+ {
+ 	syna_tcm_i2c_device->dev.platform_data = NULL;
+ 
+ 	platform_device_unregister(syna_tcm_i2c_device);
+ 
+-	return 0;
++	return;
+ }
+ #endif
+ 
+diff --git a/tree/synaptics_tcm/synaptics_tcm_spi.c b/tree/synaptics_tcm/synaptics_tcm_spi.c
+index ee8751a..5c35e87 100644
+--- a/tree/synaptics_tcm/synaptics_tcm_spi.c
++++ b/tree/synaptics_tcm/synaptics_tcm_spi.c
+@@ -611,13 +611,13 @@ static int syna_tcm_spi_probe(struct spi_device *spi)
+ 	return 0;
+ }
+ 
+-static int syna_tcm_spi_remove(struct spi_device *spi)
++static void syna_tcm_spi_remove(struct spi_device *spi)
+ {
+ 	syna_tcm_spi_device->dev.platform_data = NULL;
+ 
+ 	platform_device_unregister(syna_tcm_spi_device);
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct spi_device_id syna_tcm_id_table[] = {
+diff --git a/tree/xiaomi/xiaomi_touch.c b/tree/xiaomi/xiaomi_touch.c
+index a6e5219..eb19100 100644
+--- a/tree/xiaomi/xiaomi_touch.c
++++ b/tree/xiaomi/xiaomi_touch.c
+@@ -53,8 +53,19 @@ static long xiaomi_touch_dev_ioctl(struct file *file, unsigned int cmd,
+ 		return -ENOMEM;
+ 	}
+ 	mutex_lock(&dev->mutex);
+-	ret = copy_from_user(&buf, (int __user *)argp, sizeof(buf));
++	if (copy_from_user(&buf, (int __user *)argp, sizeof(buf))) {
++		mutex_unlock(&dev->mutex);
++		return -EFAULT;
++	}
+ 	pr_info("%s cmd:%d, mode:%d, value:%d\n", __func__, user_cmd, buf[1], buf[2]);
++	if (buf[1] < 0 || buf[1] >= Touch_Mode_NUM) {
++		pr_warn_ratelimited("%s unsupported mode %d (cmd:%d)\n",
++				    __func__, buf[1], user_cmd);
++		buf[0] = -EINVAL;
++		ret = copy_to_user((int __user *)argp, &buf, sizeof(buf));
++		mutex_unlock(&dev->mutex);
++		return ret;
++	}
+ 	switch (user_cmd) {
+ 	case SET_CUR_VALUE:
+ 		if (touch_data->setModeValue)
+@@ -242,7 +253,7 @@ static int xiaomi_touch_probe(struct platform_device *pdev)
+ 		goto parse_dt_err;
+ 	}
+ 	if (!xiaomi_touch_dev.class)
+-		xiaomi_touch_dev.class = class_create(THIS_MODULE, "touch");
++		xiaomi_touch_dev.class = class_create("touch");
+ 	if (!xiaomi_touch_dev.class) {
+ 		pr_err("%s create device class err\n", __func__);
+ 		goto class_create_err;
+@@ -286,14 +297,14 @@ parse_dt_err:
+ 	return ret;
+ }
+ 
+-static int xiaomi_touch_remove(struct platform_device *pdev)
++static void xiaomi_touch_remove(struct platform_device *pdev)
+ {
+ 	device_destroy(xiaomi_touch_dev.class, 0);
+ 	class_destroy(xiaomi_touch_dev.class);
+ 	misc_deregister(&xiaomi_touch_dev.misc_dev);
+ 	kfree(touch_pdata->touch_data);
+ 	touch_pdata->touch_data = NULL;
+-	return 0;
++	return;
+ }
+ 
+ static struct platform_driver xiaomi_touch_device_driver = {
