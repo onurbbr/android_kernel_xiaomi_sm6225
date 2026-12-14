@@ -1,0 +1,402 @@
+# Builds the SM6225 (tapas/topaz) kernel, its vendor modules and the AnyKernel3
+# zip. Manual only: a FullLTO build takes tens of minutes and the artifact is
+# meant to be flashed deliberately. ThinLTO and NoLTO are selectable in
+# build.sh but were once measured to break the modem and the wcn3990
+# Bluetooth stack on this device, so this workflow builds the default FullLTO.
+#
+# The build is split in two jobs. A FullLTO build of the whole kernel plus
+# thirteen vendor trees runs past what one job gets, so `build-gki` produces
+# the linked image and hands it over as an artifact, and `build-modules`
+# continues from it. A failed module build no longer costs the kernel build
+# again, and each job stays inside its own time budget.
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      root:
+        description: "Root implementation: kernelsu-next, or none for a plain kernel"
+        required: true
+        default: "none"
+        type: choice
+        options:
+          - none
+          - kernelsu-next
+      features:
+        description: "Comma-separated feature groups (susfs, bbg, networking, droidspaces, usb-arsenal, ntsync, unicode-fix, performance, misc, nomount), or all / none. Empty means none. susfs needs a root."
+        required: false
+        default: ""
+        type: string
+      ack_ref:
+        description: "ACK ref to build (empty: the pin in build/config/sources.env)"
+        required: false
+        default: ""
+        type: string
+      localversion:
+        description: "Release suffix (empty: the stock -androidNN-KMI; -tapas-v1.0 keeps Android 13-15 libvintf from rejecting an android17 string)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-gki:
+    runs-on: ubuntu-24.04
+    # Well under the runner's hard limit, high enough for a FullLTO link
+    # that spills into swap.
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        uses: endersonmenezes/free-disk-space@v4
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox"
+          remove_packages_one_command: true
+          remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
+          rm_cmd: "rmz"
+          rmz_version: "3.2.0"
+          testing: false
+
+      - name: Add swap
+        run: |
+          df -h / /mnt || df -h
+          # The LTO link peaks well past the runner's RAM. A file-backed swap
+          # file is used instead of zram: zram pages are charged to memory
+          # again, which is exactly what the link is short of.
+          sudo systemctl stop systemd-oomd systemd-oomd.socket 2>/dev/null || true
+          sudo swapoff -a || true
+          sudo rm -f /swapfile /mnt/swapfile || true
+          sudo fallocate -l 28G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          sudo sysctl -w vm.swappiness=40
+          # The runner agent has to survive the link; the build itself does not.
+          for pid in $(pgrep -f "Runner\.(Listener|Worker)" || true); do
+            echo -1000 | sudo tee "/proc/$pid/oom_score_adj" >/dev/null || true
+            sudo renice -n -15 -p "$pid" >/dev/null 2>&1 || true
+            sudo ionice -c 1 -n 0 -p "$pid" >/dev/null 2>&1 || true
+            echo "Protected runner PID $pid: oom_score_adj=$(cat "/proc/$pid/oom_score_adj" 2>/dev/null || echo '?')"
+          done
+          swapon --show
+          free -h
+          df -h / /mnt || df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev cpio lz4 zstd \
+            erofs-utils python3 git zip unzip curl rsync kmod ca-certificates xz-utils
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: ws
+
+      - name: Restore the source cache
+        id: srccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ws/sources
+          key: tapas-sources-${{ hashFiles('ws/configs/sources.env') }}-${{ runner.os }}
+          restore-keys: |
+            tapas-sources-${{ runner.os }}-
+
+      - name: Resolve the selection
+        id: sel
+        run: |
+          feats="$(printf '%s' "$FEATURES" | tr -d ' ' | tr ',' ' ')"
+          echo "selection: --root $ROOT_FLAVOR --features ${feats// /,}"
+        env:
+          ROOT_FLAVOR: ${{ inputs.root }}
+          FEATURES: ${{ inputs.features }}
+
+      - name: Fetch sources
+        run: |
+          chmod +x ws/scripts/fetch-sources.sh
+          set -- --root "$ROOT_FLAVOR"
+          if [ -n "$FEATURES" ]; then
+            set -- "$@" --features "$FEATURES"
+          fi
+          if [ -n "$ACK_REF" ]; then
+            set -- "$@" --ack-ref "$ACK_REF"
+          fi
+          ws/scripts/fetch-sources.sh "$@"
+        env:
+          ROOT_FLAVOR: ${{ inputs.root }}
+          FEATURES: ${{ inputs.features }}
+          ACK_REF: ${{ inputs.ack_ref }}
+
+      - name: Save the source cache
+        if: always() && steps.srccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ws/sources
+          key: tapas-sources-${{ hashFiles('ws/configs/sources.env') }}-${{ runner.os }}
+
+      - name: Resolve the clang version
+        id: clang
+        run: |
+          # build.config.constants names the compiler AOSP tested this release
+          # with; the prebuilts repository publishes it under exactly that
+          # name, so nothing is pinned here.
+          dir="clang-$(awk -F'"' '/^CLANG_VERSION="/ {print $2; exit}' \
+                    ws/workspace/common/build.config.constants)"
+          case "$dir" in
+            clang-?*) ;;
+            *) echo "::error::build.config.constants has no CLANG_VERSION"; exit 1 ;;
+          esac
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "clang: $dir"
+
+      - name: Restore toolchain cache
+        id: toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: prebuilts
+          key: tapas-618-prebuilts-${{ steps.clang.outputs.dir }}-${{ runner.os }}-v1
+
+      # Google's clang for Android plus kernel-build-tools, the same prebuilt a
+      # local build uses; scripts/fetch-toolchain.sh owns the fetch and refuses a
+      # toolchain that does not report the requested directory.
+      - name: Fetch the toolchain
+        run: |
+          CLANG_DIR="$CLANG_DIR" PREBUILTS="$PWD/prebuilts" ws/scripts/fetch-toolchain.sh
+        env:
+          CLANG_DIR: ${{ steps.clang.outputs.dir }}
+      - name: Save toolchain cache
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: prebuilts
+          key: ${{ steps.toolchain.outputs.cache-primary-key }}
+
+      - name: Stage 1 - GKI image and in-tree modules
+        run: |
+          chmod +x ws/build.sh
+          set -- --root "$ROOT_FLAVOR" --stage gki
+          if [ -n "$FEATURES" ]; then
+            set -- "$@" --features "$FEATURES"
+          fi
+          if [ -n "$LOCALVERSION_SUFFIX" ]; then
+            set -- "$@" --localversion "$LOCALVERSION_SUFFIX"
+          fi
+          ws/build.sh "$@"
+        env:
+          ROOT_FLAVOR: ${{ inputs.root }}
+          FEATURES: ${{ inputs.features }}
+          LOCALVERSION_SUFFIX: ${{ inputs.localversion }}
+          # One thread per link: the vmlinux link is the memory peak of the
+          # whole build, and the runner has 16 GB plus swap.
+          LLD_THREADS: "1"
+          CLANG_BIN: ${{ github.workspace }}/prebuilts/clang-repo/${{ steps.clang.outputs.dir }}/bin
+          KBUILD_TOOLS_BIN: ${{ github.workspace }}/prebuilts/kbt/linux_musl-x86/bin
+          MAKE43_BIN: ${{ github.workspace }}/prebuilts/make43/bin
+
+      - name: Pack the Stage 1 handoff
+        run: |
+          tar -I 'zstd -3 -T0' -C ws -cf out-gki.tar.zst out
+          ls -lh out-gki.tar.zst
+
+      - name: Upload the Stage 1 handoff
+        uses: actions/upload-artifact@v4
+        with:
+          name: out-gki
+          path: out-gki.tar.zst
+          retention-days: 1
+
+  build-modules:
+    needs: build-gki
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        uses: endersonmenezes/free-disk-space@v4
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox"
+          remove_packages_one_command: true
+          remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
+          rm_cmd: "rmz"
+          rmz_version: "3.2.0"
+          testing: false
+
+      - name: Add swap
+        run: |
+          df -h / /mnt || df -h
+          sudo systemctl stop systemd-oomd systemd-oomd.socket 2>/dev/null || true
+          sudo swapoff -a || true
+          sudo rm -f /swapfile /mnt/swapfile || true
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          sudo sysctl -w vm.swappiness=40
+          for pid in $(pgrep -f "Runner\.(Listener|Worker)" || true); do
+            echo -1000 | sudo tee "/proc/$pid/oom_score_adj" >/dev/null || true
+            sudo renice -n -15 -p "$pid" >/dev/null 2>&1 || true
+            sudo ionice -c 1 -n 0 -p "$pid" >/dev/null 2>&1 || true
+          done
+          swapon --show
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev cpio lz4 zstd \
+            erofs-utils python3 git zip unzip curl rsync kmod ca-certificates xz-utils
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: ws
+
+      - name: Restore the source cache
+        id: srccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ws/sources
+          key: tapas-sources-${{ hashFiles('ws/configs/sources.env') }}-${{ runner.os }}
+          restore-keys: |
+            tapas-sources-${{ runner.os }}-
+
+      - name: Resolve the selection
+        id: sel
+        run: |
+          feats="$(printf '%s' "$FEATURES" | tr -d ' ' | tr ',' ' ')"
+          echo "selection: --root $ROOT_FLAVOR --features ${feats// /,}"
+        env:
+          ROOT_FLAVOR: ${{ inputs.root }}
+          FEATURES: ${{ inputs.features }}
+
+      - name: Fetch sources
+        run: |
+          chmod +x ws/scripts/fetch-sources.sh
+          set -- --root "$ROOT_FLAVOR"
+          if [ -n "$FEATURES" ]; then
+            set -- "$@" --features "$FEATURES"
+          fi
+          if [ -n "$ACK_REF" ]; then
+            set -- "$@" --ack-ref "$ACK_REF"
+          fi
+          ws/scripts/fetch-sources.sh "$@"
+        env:
+          ROOT_FLAVOR: ${{ inputs.root }}
+          FEATURES: ${{ inputs.features }}
+          ACK_REF: ${{ inputs.ack_ref }}
+
+      - name: Resolve the clang version
+        id: clang
+        run: |
+          # build.config.constants names the compiler AOSP tested this release
+          # with; the prebuilts repository publishes it under exactly that
+          # name, so nothing is pinned here.
+          dir="clang-$(awk -F'"' '/^CLANG_VERSION="/ {print $2; exit}' \
+                    ws/workspace/common/build.config.constants)"
+          case "$dir" in
+            clang-?*) ;;
+            *) echo "::error::build.config.constants has no CLANG_VERSION"; exit 1 ;;
+          esac
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "clang: $dir"
+
+      - name: Restore toolchain cache
+        id: toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: prebuilts
+          key: tapas-618-prebuilts-${{ steps.clang.outputs.dir }}-${{ runner.os }}-v1
+
+      # Google's clang for Android plus kernel-build-tools, the same prebuilt a
+      # local build uses; scripts/fetch-toolchain.sh owns the fetch and refuses a
+      # toolchain that does not report the requested directory.
+      - name: Fetch the toolchain
+        run: |
+          CLANG_DIR="$CLANG_DIR" PREBUILTS="$PWD/prebuilts" ws/scripts/fetch-toolchain.sh
+        env:
+          CLANG_DIR: ${{ steps.clang.outputs.dir }}
+      - name: Download the Stage 1 handoff
+        uses: actions/download-artifact@v4
+        with:
+          name: out-gki
+          path: .
+
+      - name: Stage 2 - vendor modules and the AnyKernel3 zip
+        run: |
+          tar -I zstd -C ws -xf out-gki.tar.zst
+          rm -f out-gki.tar.zst
+          # The checkout is newer than the unpacked objects, so touch the
+          # generated metadata forward; otherwise kbuild decides the tree is
+          # out of date and rebuilds what Stage 1 already linked.
+          find ws/out/include ws/out/scripts ws/out/tools ws/out/Module.symvers \
+               ws/out/vmlinux -exec touch -c {} + 2>/dev/null || true
+          chmod +x ws/build.sh
+          set -- --root "$ROOT_FLAVOR" --stage modules
+          if [ -n "$FEATURES" ]; then
+            set -- "$@" --features "$FEATURES"
+          fi
+          if [ -n "$LOCALVERSION_SUFFIX" ]; then
+            set -- "$@" --localversion "$LOCALVERSION_SUFFIX"
+          fi
+          ws/build.sh "$@"
+        env:
+          ROOT_FLAVOR: ${{ inputs.root }}
+          FEATURES: ${{ inputs.features }}
+          LOCALVERSION_SUFFIX: ${{ inputs.localversion }}
+          # Two threads per link: the vendor modules are many small links and
+          # this stage is not near the memory ceiling Stage 1 was.
+          LLD_THREADS: "2"
+          CLANG_BIN: ${{ github.workspace }}/prebuilts/clang-repo/${{ steps.clang.outputs.dir }}/bin
+          KBUILD_TOOLS_BIN: ${{ github.workspace }}/prebuilts/kbt/linux_musl-x86/bin
+          MAKE43_BIN: ${{ github.workspace }}/prebuilts/make43/bin
+
+      - name: Fetch the manager APK
+        # The manager app is published as an artifact of the commit the kernel
+        # vendors, not on the release page, which lags the branch. Downloading
+        # another repository's artifact needs a token that can read it, so this
+        # step is skipped unless MANAGER_TOKEN is set: the built-in token only
+        # reaches this repository.
+        if: ${{ inputs.root != 'none' }}
+        run: |
+          if [ -z "$MANAGER_TOKEN" ]; then
+            echo "::notice::no MANAGER_TOKEN secret; skipping the manager APK"
+            exit 0
+          fi
+          set -- --root "$ROOT_FLAVOR" --out ws/out-release/managers
+          chmod +x ws/scripts/fetch-manager.sh
+          ws/scripts/fetch-manager.sh "$@"
+        env:
+          GITHUB_TOKEN: ${{ secrets.MANAGER_TOKEN }}
+          ROOT_FLAVOR: ${{ inputs.root }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sm6225
+          path: |
+            ws/out-release/*.zip
+            ws/out-release/SHA256SUMS
+            ws/out-release/managers/*.apk
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ws/out/logs
+            ws/out-release
+          retention-days: 7
