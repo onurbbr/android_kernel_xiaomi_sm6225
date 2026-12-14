@@ -1,0 +1,108 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: net: rmnet: import the khaje datarmnet extensions
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/datarmnet-ext
+
+This patch records the local state of datarmnet-ext: the 4 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/aps/rmnet_aps_main.c b/tree/aps/rmnet_aps_main.c
+index 3270b35..a5c99ba 100644
+--- a/tree/aps/rmnet_aps_main.c
++++ b/tree/aps/rmnet_aps_main.c
+@@ -174,7 +174,7 @@ DATARMNETbb588401ec,DATARMNETfef55eaf9a);}static void DATARMNET7fa3dd63cb(struct
+  DATARMNET6fd48c33f6*DATARMNETaa568481cf){struct DATARMNETb356c61ad6*
+ DATARMNET8f197b20f6;list_del_rcu(&DATARMNETaa568481cf->DATARMNET14c01d3877);
+ list_del(&DATARMNETaa568481cf->DATARMNETed4d7b4a3c);if(likely(
+-DATARMNETfef55eaf9a))DATARMNETfef55eaf9a--;if(!DATARMNETfef55eaf9a)del_timer(&
++DATARMNETfef55eaf9a))DATARMNETfef55eaf9a--;if(!DATARMNETfef55eaf9a)timer_delete(&
+ DATARMNETd21629e047);DATARMNET112d724eff(
+ "\x61\x70\x73\x3a\x20\x66\x6c\x6f\x77\x20\x30\x78\x25\x78\x20\x72\x65\x6d\x6f\x76\x69\x6e\x67\x20\x28\x25\x75\x29" "\n"
+ ,DATARMNETaa568481cf->DATARMNET54338da2ff.DATARMNETbb588401ec,
+@@ -512,7 +512,7 @@ rmnet_aps_post_queue,NULL);rmnet_module_hook_unregister(DATARMNET509284caa6,
+ ARRAY_SIZE(DATARMNET509284caa6));mutex_lock(&DATARMNETd7b5a80f84);
+ DATARMNET54b95e4416=false;DATARMNET9ac8a34003();mutex_unlock(&
+ DATARMNETd7b5a80f84);DATARMNET446f780f19((0xd2d+202-0xdf7),DATARMNET94016043b8);
+-cancel_delayed_work_sync(&DATARMNET3481998252);del_timer_sync(&
++cancel_delayed_work_sync(&DATARMNET3481998252);timer_delete_sync(&
+ DATARMNETd21629e047);cancel_work_sync(&DATARMNET8e3aef0760);
+ unregister_netdevice_notifier(&DATARMNETc580548769);DATARMNETca7606cfd1();
+ DATARMNET112d724eff("\x61\x70\x73\x3a\x20\x65\x78\x69\x74" "\n");}MODULE_LICENSE
+diff --git a/tree/shs/rmnet_shs_main.c b/tree/shs/rmnet_shs_main.c
+index 304140a..66aebdd 100644
+--- a/tree/shs/rmnet_shs_main.c
++++ b/tree/shs/rmnet_shs_main.c
+@@ -650,14 +650,12 @@ DATARMNET758a55f103);DATARMNET371703c28d();schedule_work(&DATARMNET4b39dc1574->
+ DATARMNET33110a3ff5);return ret;}void DATARMNETe1f95274f1(void){int i;for(i=
+ (0xd2d+202-0xdf7);i<DATARMNETc6782fed88;i++){DATARMNETecc0627c70.
+ DATARMNET132b9c7dc4[i].DATARMNET42c3ecbd5e=i;INIT_WORK(&DATARMNETecc0627c70.
+-DATARMNET132b9c7dc4[i].DATARMNET33110a3ff5,DATARMNET056c939591);hrtimer_init(&
+-DATARMNETecc0627c70.DATARMNET132b9c7dc4[i].DATARMNET758a55f103,CLOCK_MONOTONIC,
+-HRTIMER_MODE_REL);DATARMNETecc0627c70.DATARMNET132b9c7dc4[i].DATARMNET758a55f103
+-.function=DATARMNET4ce9744605;}hrtimer_init(&DATARMNETecc0627c70.
+-DATARMNET6fd692fc7a,CLOCK_MONOTONIC,HRTIMER_MODE_REL);DATARMNETecc0627c70.
+-DATARMNET6fd692fc7a.function=DATARMNET0a73c53ae6;hrtimer_init(&
+-DATARMNETecc0627c70.DATARMNET645fb3b468,CLOCK_MONOTONIC,HRTIMER_MODE_REL);
+-DATARMNETecc0627c70.DATARMNET645fb3b468.function=DATARMNETc2b0dbbb32;
++DATARMNET132b9c7dc4[i].DATARMNET33110a3ff5,DATARMNET056c939591);hrtimer_setup(&
++DATARMNETecc0627c70.DATARMNET132b9c7dc4[i].DATARMNET758a55f103, NULL, CLOCK_MONOTONIC, HRTIMER_MODE_REL);DATARMNETecc0627c70.DATARMNET132b9c7dc4[i].DATARMNET758a55f103
++.function=DATARMNET4ce9744605;}hrtimer_setup(&DATARMNETecc0627c70.
++DATARMNET6fd692fc7a, NULL, CLOCK_MONOTONIC, HRTIMER_MODE_REL);DATARMNETecc0627c70.
++DATARMNET6fd692fc7a.function=DATARMNET0a73c53ae6;hrtimer_setup(&
++DATARMNETecc0627c70.DATARMNET645fb3b468, DATARMNETc2b0dbbb32, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ hrtimer_init(&DATARMNETecc0627c70.hrtimer_wake,CLOCK_MONOTONIC,HRTIMER_MODE_REL)
+ ;DATARMNETecc0627c70.hrtimer_wake.function=DATARMNET2ba63fbd90;INIT_WORK(&
+ shs_rx_work.DATARMNET33110a3ff5,DATARMNETa7afc8cdaa);}unsigned int 
+diff --git a/tree/shs/rmnet_shs_wq_mem.c b/tree/shs/rmnet_shs_wq_mem.c
+index 63eb57a..0caa4a6 100644
+--- a/tree/shs/rmnet_shs_wq_mem.c
++++ b/tree/shs/rmnet_shs_wq_mem.c
+@@ -631,7 +631,7 @@ coal.close.hw_evict;DATARMNETf46265286b[idx].coal_tcp=priv->stats.coal.coal_tcp;
+ DATARMNETf46265286b[idx].coal_tcp_bytes=priv->stats.coal.coal_tcp_bytes;
+ DATARMNETf46265286b[idx].coal_udp=priv->stats.coal.coal_udp;DATARMNETf46265286b[
+ idx].coal_udp_bytes=priv->stats.coal.coal_udp_bytes;DATARMNETf46265286b[idx].
+-mux_id=priv->mux_id;strlcpy(DATARMNETf46265286b[idx].name,ep->ep->name,sizeof(
++mux_id=priv->mux_id;strscpy(DATARMNETf46265286b[idx].name,ep->ep->name,sizeof(
+ DATARMNETf46265286b[idx].name));DATARMNETf46265286b[idx].DATARMNET870c3dafcb=
+ priv->stats.coal.coal_pkts;DATARMNETf46265286b[idx].DATARMNET4eb77c78e6=ep->
+ DATARMNET4eb77c78e6;DATARMNETf46265286b[idx].DATARMNET257fc4b2d4=ep->
+diff --git a/tree/wlan/rmnet_wlan_main.c b/tree/wlan/rmnet_wlan_main.c
+index 7e935e2..2aeca2a 100755
+--- a/tree/wlan/rmnet_wlan_main.c
++++ b/tree/wlan/rmnet_wlan_main.c
+@@ -134,7 +134,7 @@ GENL_SET_ERR_MSG(DATARMNET54338da2ff,
+ "\x43\x61\x6e\x6e\x6f\x74\x20\x61\x6c\x6c\x6f\x63\x61\x74\x65\x20\x46\x57\x44\x20\x63\x6f\x6e\x74\x65\x78\x74"
+ );return-ENOMEM;}memcpy(&DATARMNET2d4b4cfc9e->DATARMNET7ed5754a5c,
+ DATARMNET7ed5754a5c,sizeof(*DATARMNET7ed5754a5c));DATARMNET2d4b4cfc9e->
+-DATARMNET7ed5754a5c.DATARMNET57656f6f2f=NULL;strlcpy(DATARMNET2d4b4cfc9e->
++DATARMNET7ed5754a5c.DATARMNET57656f6f2f=NULL;strscpy(DATARMNET2d4b4cfc9e->
+ DATARMNET852d4d00e2,DATARMNET7ed5754a5c->DATARMNET57656f6f2f->name,IFNAMSIZ);
+ DATARMNET2d4b4cfc9e->DATARMNET272c159b3c.notifier_call=DATARMNETe98553a8fc;
+ DATARMNET268a8314cf=register_netdevice_notifier(&DATARMNET2d4b4cfc9e->
+@@ -471,7 +471,7 @@ DATARMNET54338da2ff,
+ );return(0xd2d+202-0xdf7);}DATARMNET268a8314cf=DATARMNET116f9a46aa();if(
+ DATARMNET268a8314cf){GENL_SET_ERR_MSG(DATARMNET54338da2ff,
+ "\x4b\x65\x72\x6e\x65\x6c\x20\x65\x72\x72\x6f\x72\x2c\x20\x6e\x6f\x74\x69\x66\x69\x65\x72\x20\x75\x6e\x72\x65\x67\x69\x73\x74\x65\x72\x20\x66\x61\x69\x6c\x65\x64"
+-);return DATARMNET268a8314cf;}strlcpy(DATARMNET30500ba48c,DATARMNET852d4d00e2,
++);return DATARMNET268a8314cf;}strscpy(DATARMNET30500ba48c,DATARMNET852d4d00e2,
+ IFNAMSIZ);DATARMNET268a8314cf=register_netdevice_notifier(&DATARMNETa1726000d8);
+ if(DATARMNET268a8314cf){GENL_SET_ERR_MSG(DATARMNET54338da2ff,
+ "\x4b\x65\x72\x6e\x65\x6c\x20\x65\x72\x72\x6f\x72\x2c\x20\x6e\x6f\x74\x69\x66\x69\x65\x72\x20\x66\x61\x69\x6c\x65\x64"
+@@ -484,7 +484,7 @@ DATARMNET54338da2ff,
+ );return(0xd2d+202-0xdf7);}DATARMNET268a8314cf=DATARMNET56777c5470();if(
+ DATARMNET268a8314cf){GENL_SET_ERR_MSG(DATARMNET54338da2ff,
+ "\x4b\x65\x72\x6e\x65\x6c\x20\x65\x72\x72\x6f\x72\x2c\x20\x6e\x6f\x74\x69\x66\x69\x65\x72\x20\x75\x6e\x72\x65\x67\x69\x73\x74\x65\x72\x20\x66\x61\x69\x6c\x65\x64"
+-);return DATARMNET268a8314cf;}strlcpy(DATARMNET755f0f0df8,DATARMNET852d4d00e2,
++);return DATARMNET268a8314cf;}strscpy(DATARMNET755f0f0df8,DATARMNET852d4d00e2,
+ IFNAMSIZ);return DATARMNET268a8314cf;}int DATARMNETa903cd5994(char*
+ DATARMNET852d4d00e2,struct genl_info*DATARMNET54338da2ff){return 
+ DATARMNET116f9a46aa();}int DATARMNET9d7bb9a63d(char*DATARMNET852d4d00e2,struct 
+-- 
+2.56.1
+
