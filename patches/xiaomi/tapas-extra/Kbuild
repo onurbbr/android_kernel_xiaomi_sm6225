@@ -1,0 +1,14 @@
+obj-m += rtc-pm8xxx.o
+obj-m += leds-qpnp-vibrator-ldo-tz.o
+obj-m += goodix_fp.o
+obj-m += fpc1020_platform_tee.o
+obj-m += ashmem.o
+obj-m += stm_nfc_i2c.o
+
+ashmem-y := ashmem/ashmem.o
+goodix_fp-y := goodix/gf_spi.o goodix/platform.o goodix/netlink.o
+
+ccflags-y += -I$(src) -I$(src)/goodix -I$(src)/ashmem
+ccflags-y += -I$(SOC)/include
+ccflags-y += -I$(SOC)/include/uapi
+ccflags-y += -Wno-format -Wno-implicit-fallthrough -Wno-missing-prototypes -Wno-unused-function -Wno-unused-variable
