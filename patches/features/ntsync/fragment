@@ -1,0 +1,4 @@
+# Wine and its forks use the NT synchronization primitives to emulate
+# Windows wait semantics; the driver has been in-tree since 6.14, so this
+# feature is configuration only.
+CONFIG_NTSYNC=y
