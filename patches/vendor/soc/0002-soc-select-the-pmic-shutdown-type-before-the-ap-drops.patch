@@ -1,0 +1,141 @@
+From 03d7868e4abaa8e3158ee2f79d09455fc1bdb12c Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 10 Dec 2026 23:51:12 +0300
+Subject: soc: select the PMIC shutdown type before the AP drops PS_HOLD
+
+Powering the phone off from the power menu does not leave it off: the
+screen goes dark and five to ten seconds later the Mi logo appears, and
+the PMIC of that boot reports
+
+	PMIC@SID0 Power-on reason: Triggered from Hard Reset and 'cold' boot
+	PMIC@SID0: Power-off reason: Triggered from PS_HOLD
+
+which is the signature of a reset, not of a power down. On this platform
+PS_HOLD is only a signal; what the PMIC does when it goes low is decided
+by the power-off type programmed in PS_HOLD_RST_CTL, whose reset value is
+a hard reset. Programming it to shut down first, which is what
+qpnp_pon_system_pwr_off(PON_POWER_OFF_SHUTDOWN) does, is what turns the
+PS_HOLD drop into an actual power off.
+
+The vendor driver documents exactly that ("Once the system-reset and
+secondary PMIC is configured properly, the MSM can drop PS_HOLD to
+activate the specified configuration"), but the whole configuration path
+sits behind
+
+	#if (LINUX_VERSION_CODE <= KERNEL_VERSION(6, 6, 0))
+
+so on 6.18 the type is never set and every shutdown ends as a hard
+reset. Drop those guards from the driver and the header.
+
+The handler is registered for SYS_OFF_MODE_POWER_OFF_PREPARE rather than
+SYS_OFF_MODE_POWER_OFF because the PMIC is reached over SPMI and the
+prepare stage is the one that still runs with interrupts enabled; the
+later stage runs after machine_power_off() has disabled them.
+
+Verified: qpnp-power-on.o compiles with the AOSP clang the build uses,
+and the module exports qpnp_pon_system_pwr_off with the new handler
+linked in.
+
+diff --git a/tree/drivers/input/misc/qpnp-power-on.c b/tree/drivers/input/misc/qpnp-power-on.c
+index e8103bb..a2bd47f 100755
+--- a/tree/drivers/input/misc/qpnp-power-on.c
++++ b/tree/drivers/input/misc/qpnp-power-on.c
+@@ -28,6 +28,7 @@
+ #include <linux/regulator/driver.h>
+ #include <linux/regulator/machine.h>
+ #include <linux/regulator/of_regulator.h>
++#include <linux/reboot.h>
+ 
+ #define PMIC_VER_8941				0x01
+ #define PMIC_VERSION_REG			0x0105
+@@ -495,7 +496,6 @@ static ssize_t debounce_us_store(struct device *dev,
+ 	return size;
+ }
+ static DEVICE_ATTR_RW(debounce_us);
+-#if (LINUX_VERSION_CODE <= KERNEL_VERSION(6, 6, 0))
+ static int qpnp_pon_reset_config(struct qpnp_pon *pon,
+ 				 enum pon_power_off_type type)
+ {
+@@ -695,7 +695,33 @@ out:
+ 	return rc;
+ }
+ EXPORT_SYMBOL_GPL(qpnp_pon_system_pwr_off);
+-#endif
++
++/*
++ * Select the power-off type before the AP is allowed to drop PS_HOLD.
++ *
++ * The PMIC decides what a PS_HOLD drop means from the type programmed in
++ * PS_HOLD_RST_CTL, and the reset value of that field is a hard reset, so
++ * dropping PS_HOLD without this step reboots the phone instead of turning
++ * it off. POWER_OFF_PREPARE runs before interrupts are disabled, which
++ * matters because the PMIC is reached over SPMI.
++ */
++static int qpnp_pon_power_off_prepare(struct sys_off_data *data)
++{
++	struct qpnp_pon *pon = data->cb_data;
++	int rc;
++
++	if (pon != sys_reset_dev)
++		return NOTIFY_DONE;
++
++	rc = qpnp_pon_system_pwr_off(PON_POWER_OFF_SHUTDOWN);
++	if (rc)
++		dev_err(pon->dev,
++			"failed to select the shutdown power-off type, rc=%d\n",
++			rc);
++
++	return NOTIFY_DONE;
++}
++
+ /**
+  * qpnp_pon_modem_pwr_off() - shutdown or reset the modem PMIC
+  * @type: Determines the type of power off to perform - shutdown, reset, etc
+@@ -2408,8 +2434,19 @@ static int qpnp_pon_probe(struct platform_device *pdev)
+ 		return rc;
+ 	}
+ 
+-	if (sys_reset)
++	if (sys_reset) {
+ 		sys_reset_dev = pon;
++
++		rc = devm_register_sys_off_handler(dev,
++						   SYS_OFF_MODE_POWER_OFF_PREPARE,
++						   SYS_OFF_PRIO_DEFAULT,
++						   qpnp_pon_power_off_prepare,
++						   pon);
++		if (rc)
++			dev_err(dev,
++				"failed to register the power off handler, rc=%d\n",
++				rc);
++	}
+ 	if (modem_reset)
+ 		modem_reset_dev = pon;
+ 
+diff --git a/tree/include/linux/input/qpnp-power-on.h b/tree/include/linux/input/qpnp-power-on.h
+index 3701801..621f9e3 100755
+--- a/tree/include/linux/input/qpnp-power-on.h
++++ b/tree/include/linux/input/qpnp-power-on.h
+@@ -137,9 +137,7 @@ enum pon_restart_reason {
+ };
+ 
+ #if IS_ENABLED(CONFIG_INPUT_QPNP_POWER_ON)
+-#if (LINUX_VERSION_CODE <= KERNEL_VERSION(6, 6, 0))
+ int qpnp_pon_system_pwr_off(enum pon_power_off_type type);
+-#endif
+ int qpnp_pon_is_warm_reset(void);
+ int qpnp_pon_trigger_config(enum pon_trigger_source pon_src, bool enable);
+ #if (LINUX_VERSION_CODE <= KERNEL_VERSION(6, 6, 0))
+@@ -151,12 +149,10 @@ int qpnp_pon_modem_pwr_off(enum pon_power_off_type type);
+ 
+ #else
+ 
+-#if (LINUX_VERSION_CODE <= KERNEL_VERSION(6, 6, 0))
+ static int qpnp_pon_system_pwr_off(enum pon_power_off_type type)
+ {
+ 	return -ENODEV;
+ }
+-#endif
+ static inline int qpnp_pon_is_warm_reset(void)
+ {
+ 	return -ENODEV;

@@ -1,0 +1,35 @@
+From de845e4925eeecdbb81bad92a576b25c9b38a953 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 00:27:30 +0300
+Subject: soc: build the USB GSI function
+
+/dev/rmnet_ctrl does not come from rmnet_ctl: that module is MHI and IPA
+only. The node is a char device that f_gsi.c creates when an
+IPA_USB_RMNET function instance exists, which is why the stock vendor_dlkm
+loads usb_f_gsi.ko. Without it, vendor.dataqti cannot open the peripheral
+file, gives up after ten attempts, exits 255, and init restarts it every
+ten seconds.
+
+Build the function and its rndis helper as one module.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ tree/Kbuild | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/tree/Kbuild b/tree/Kbuild
+index a3a99d7..18d85bc 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -841,3 +841,8 @@ CFLAGS_drivers/soc/qcom/memshare/heap_mem_ext_v01.o += -I$(M)/drivers/soc/qcom/m
+ obj-m += msm_memshare.o
+ msm_memshare-y := drivers/soc/qcom/memshare/msm_memshare.o
+ CFLAGS_drivers/soc/qcom/memshare/msm_memshare.o += -I$(M)/drivers/soc/qcom/memshare $(SOC_COMMON_INC)
++
++obj-m += usb_f_gsi.o
++usb_f_gsi-y := drivers/usb/gadget/function/f_gsi.o drivers/usb/gadget/function/rndis.o
++CFLAGS_drivers/usb/gadget/function/f_gsi.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
++CFLAGS_drivers/usb/gadget/function/rndis.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
+-- 
+2.56.1
+

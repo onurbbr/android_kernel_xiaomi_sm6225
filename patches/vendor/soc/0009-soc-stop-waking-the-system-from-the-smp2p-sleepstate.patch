@@ -1,0 +1,31 @@
+From: onurbbr <onurbuber@engineer.com>
+Date: Wed, 16 Dec 2026 12:00:00 +0300
+Subject: soc: stop waking the system from the smp2p sleepstate handler
+
+The smp2p sleepstate interrupt fires on every AP power-state transition and is
+registered with IRQF_NO_SUSPEND while its handler holds a 200 ms wakeup
+source. That aborts s2idle: the wakeup keeps the system active during the
+suspend attempt and the interrupt is delivered while it should be quiesced.
+The handler only returns IRQ_HANDLED, so neither the wakeup source event nor
+the no-suspend flag is needed; remove both.
+---
+diff --git a/tree/drivers/soc/qcom/smp2p_sleepstate.c b/tree/drivers/soc/qcom/smp2p_sleepstate.c
+--- a/tree/drivers/soc/qcom/smp2p_sleepstate.c
++++ b/tree/drivers/soc/qcom/smp2p_sleepstate.c
+@@ -98,7 +98,6 @@
+ 
+ static irqreturn_t smp2p_sleepstate_handler(int irq, void *ctxt)
+ {
+-	__pm_wakeup_event(notify_ws, 200);
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -162,7 +161,7 @@
+ 	ret = devm_request_threaded_irq(dev, irq, NULL,
+ 					smp2p_sleepstate_handler,
+ 					IRQF_ONESHOT | IRQF_TRIGGER_RISING |
+-					IRQF_TRIGGER_FALLING | IRQF_NO_SUSPEND,
++					IRQF_TRIGGER_FALLING,
+ 					"smp2p_sleepstate", dev);
+ 	if (ret) {
+ 		dev_err(dev, "fail to register smp2p threaded_irq=%d\n", irq);

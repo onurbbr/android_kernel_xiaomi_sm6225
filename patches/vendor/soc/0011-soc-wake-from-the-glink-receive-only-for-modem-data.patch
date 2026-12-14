@@ -1,0 +1,67 @@
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 17 Dec 2026 15:00:00 +0300
+Subject: soc: wake from the glink receive only for modem data
+
+qcom_glink_native_rx() wakes the system through pm_system_wakeup() at the top
+of the receive path whenever a glink transport is resuming, for every packet
+that arrives. The RSS/RPM glink carries the TX ACKs the RPM sends back during
+suspend, so those ACKs trigger a wakeup and abort s2idle before it settles.
+
+Move the wakeup into the two data commands (GLINK_CMD_TX_DATA/_CONT and
+GLINK_CMD_TX_DATA_ZERO_COPY) and only when the transport is the modem's
+glink-edge (label "modem"), which is the path that has to wake the AP for
+data during suspend. The RPM glink no longer registers the native PM ops: it
+does not get suspended/woken as a device, and its .pm is what set
+should_wake in the first place.
+---
+diff --git a/tree/drivers/rpmsg/qcom_glink_native.c b/tree/drivers/rpmsg/qcom_glink_native.c
+--- a/tree/drivers/rpmsg/qcom_glink_native.c
++++ b/tree/drivers/rpmsg/qcom_glink_native.c
+@@ -1616,12 +1616,6 @@
+ 	int retry = 0;
+ 	int ret = 0;
+ 
+-	if (should_wake) {
+-		dev_dbg(glink->dev, "%s: wakeup\n", __func__);
+-		glink_resume_pkt = true;
+-		should_wake = false;
+-		pm_system_wakeup();
+-	}
+ 	/* To wakeup any blocking writers */
+ 	wake_up_all(&glink->tx_avail_notify);
+ 
+@@ -1652,9 +1646,23 @@
+ 			break;
+ 		case GLINK_CMD_TX_DATA:
+ 		case GLINK_CMD_TX_DATA_CONT:
++			if (should_wake && !glink->intentless &&
++			    glink->name && !strcmp(glink->name, "modem")) {
++				dev_dbg(glink->dev, "%s: wakeup\n", __func__);
++				glink_resume_pkt = true;
++				should_wake = false;
++				pm_system_wakeup();
++			}
+ 			ret = qcom_glink_rx_data(glink, avail, iters);
+ 			break;
+ 		case GLINK_CMD_TX_DATA_ZERO_COPY:
++			if (should_wake && !glink->intentless &&
++			    glink->name && !strcmp(glink->name, "modem")) {
++				dev_dbg(glink->dev, "%s: wakeup\n", __func__);
++				glink_resume_pkt = true;
++				should_wake = false;
++				pm_system_wakeup();
++			}
+ 			ret = qcom_glink_rx_data_zero_copy(glink, avail);
+ 			break;
+ 		case GLINK_CMD_READ_NOTIF:
+diff --git a/tree/drivers/rpmsg/qcom_glink_rpm.c b/tree/drivers/rpmsg/qcom_glink_rpm.c
+--- a/tree/drivers/rpmsg/qcom_glink_rpm.c
++++ b/tree/drivers/rpmsg/qcom_glink_rpm.c
+@@ -387,7 +387,6 @@
+ 	.driver = {
+ 		.name = "qcom_glink_rpm",
+ 		.of_match_table = glink_rpm_of_match,
+-		.pm = &glink_native_pm_ops,
+ 	},
+ };
+ 

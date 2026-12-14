@@ -1,0 +1,353 @@
+From 195ecbc82966030aa11704b0114a38aa6f967e44 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 00:27:30 +0300
+Subject: soc: bring up the vendor tsens block the device trees
+ describe
+
+The khaje device trees describe the thermal sensor block as "qcom,tsens24xx",
+list its register windows in the opposite order to the upstream binding
+(tsens_srot_physical first, tsens_tm_physical second) and name the
+interrupts "tsens-upper-lower" and "tsens-critical". The 6.18 driver matches
+only qcom,tsens-v1 and qcom,tsens-v2, takes the TM window from resource
+index 0, and asks for the upstream interrupt names, so the node never bound
+and /sys/class/thermal held nothing but the battery zones.
+
+Add the compatible, resolve both windows by name before falling back to the
+old indices, map the vendor interrupt names, and take the sensor count from
+"qcom,sensors" when "#qcom,sensors" is absent.
+
+The driver is built as a module and loaded from vendor_dlkm once userspace
+is up, deliberately: an in-kernel port of this block stopped Android from
+booting. There is no calibration hook because the vendor qfprom carries no
+tsens cells; the vendor kernel runs the hardware defaults, and so does this.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ tree/Kbuild                                   | 15 ++++
+ tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c | 28 ++++++-
+ tree/drivers/thermal/mi_thermal_interface.c   | 84 +++++++++++--------
+ tree/drivers/thermal/qcom/tsens-v2.c          |  7 ++
+ tree/drivers/thermal/qcom/tsens.c             | 32 ++++++-
+ tree/drivers/thermal/qcom/tsens.h             |  2 +-
+ 6 files changed, 126 insertions(+), 42 deletions(-)
+
+diff --git a/tree/Kbuild b/tree/Kbuild
+index b99f4dd..b7d183b 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -715,3 +715,18 @@ qcom_ipc_logging-y := kernel/trace/ipc_logging.o kernel/trace/ipc_logging_debug.
+ CFLAGS_kernel/trace/ipc_logging.o += -I$(M)/kernel/trace -I$(M)/kernel/trace -I$(M)/drivers/soc/qcom -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
+ CFLAGS_kernel/trace/ipc_logging_debug.o += -I$(M)/kernel/trace -I$(M)/kernel/trace -I$(M)/drivers/soc/qcom -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
+ 
++# SM6225 thermal: the vendor tsens block the khaje device trees describe, and
++# the Xiaomi thermal interface that exposes /sys/class/thermal/thermal_message.
++SOC_COMMON_INC := -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
++
++obj-m += qcom_tsens.o
++qcom_tsens-y := drivers/thermal/qcom/tsens.o drivers/thermal/qcom/tsens-v2.o drivers/thermal/qcom/tsens-v1.o drivers/thermal/qcom/tsens-v0_1.o drivers/thermal/qcom/tsens-8960.o
++CFLAGS_drivers/thermal/qcom/tsens.o += -I$(M)/drivers/thermal/qcom $(SOC_COMMON_INC)
++CFLAGS_drivers/thermal/qcom/tsens-v2.o += -I$(M)/drivers/thermal/qcom $(SOC_COMMON_INC)
++CFLAGS_drivers/thermal/qcom/tsens-v1.o += -I$(M)/drivers/thermal/qcom $(SOC_COMMON_INC)
++CFLAGS_drivers/thermal/qcom/tsens-v0_1.o += -I$(M)/drivers/thermal/qcom $(SOC_COMMON_INC)
++CFLAGS_drivers/thermal/qcom/tsens-8960.o += -I$(M)/drivers/thermal/qcom $(SOC_COMMON_INC)
++
++obj-m += mi_thermal_interface.o
++mi_thermal_interface-y := drivers/thermal/mi_thermal_interface.o
++CFLAGS_drivers/thermal/mi_thermal_interface.o += -I$(M)/drivers/thermal -I$(M)/include
+diff --git a/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c b/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c
+index 3a2bf54..726f455 100644
+--- a/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c
++++ b/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c
+@@ -11,6 +11,7 @@
+ #include <linux/err.h>
+ #include <linux/errno.h>
+ #include <linux/platform_device.h>
++#include <linux/of.h>
+ 
+ static const char * const qcom_scmi_plat_names[NUM_QCOM_SCMI_PLATFORMS] = {
+ 	[QCOM_PLAT_CPUCP]	= "CPUCP",
+@@ -26,6 +27,28 @@ struct qcom_scmi_dev_node {
+ 
+ static struct qcom_scmi_dev_node qcom_scmi_devices[NUM_QCOM_SCMI_PLATFORMS];
+ 
++static bool qcom_scmi_dt_present(void)
++{
++	static const char * const scmi_compats[] = {
++		"arm,scmi",
++		"arm,scmi-smc",
++		"arm,scmi-smc-param",
++		"arm,scmi-virtio",
++	};
++	struct device_node *np;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(scmi_compats); i++) {
++		np = of_find_compatible_node(NULL, NULL, scmi_compats[i]);
++		if (np) {
++			of_node_put(np);
++			return true;
++		}
++	}
++
++	return false;
++}
++
+ struct scmi_device *platform_get_qcom_scmi_device(enum qcom_scmi_platforms plat)
+ {
+ 	struct qcom_scmi_dev_node *node;
+@@ -34,8 +57,11 @@ struct scmi_device *platform_get_qcom_scmi_device(enum qcom_scmi_platforms plat)
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	node = &qcom_scmi_devices[plat];
+-	if (!node || !node->inited)
++	if (!node || !node->inited) {
++		if (!qcom_scmi_dt_present())
++			return ERR_PTR(-ENODEV);
+ 		return ERR_PTR(-EPROBE_DEFER);
++	}
+ 
+ 	if (!node->scmi_dev || !node->scmi_dev->handle)
+ 		return ERR_PTR(-ENODEV);
+diff --git a/tree/drivers/thermal/mi_thermal_interface.c b/tree/drivers/thermal/mi_thermal_interface.c
+index 530e5de..248e84b 100644
+--- a/tree/drivers/thermal/mi_thermal_interface.c
++++ b/tree/drivers/thermal/mi_thermal_interface.c
+@@ -19,10 +19,13 @@
+ #include <linux/kernfs.h>
+ #include <linux/workqueue.h>
+ #include <linux/power_supply.h>
+-#include "drivers/base/base.h"
+ 
+ #include "drivers/thermal/thermal_core.h"
+ 
++#ifndef PANEL_EVENT_NOTIFIER_CLIENT_THERMAL
++#define PANEL_EVENT_NOTIFIER_CLIENT_THERMAL PANEL_EVENT_NOTIFIER_CLIENT_SECONDARY_LINKPOWER
++#endif
++
+ #if defined(CONFIG_DRM_PANEL)
+ static struct drm_panel *prim_panel;
+ #endif
+@@ -30,7 +33,7 @@ static struct drm_panel *prim_panel;
+ #define BOARD__BUFFER_SIZE 128
+ struct mi_thermal_device  {
+ 	struct device *dev;
+-	struct class *class;
++	const struct class *class;
+ 	struct attribute_group attrs;
+ };
+ 
+@@ -184,7 +187,7 @@ static int cpu_thermal_init(void)
+ 	return ret;
+ }
+ 
+-static void destory_thermal_cpu(){
++static void destory_thermal_cpu(void){
+ 	struct cpufreq_device *priv, *tmp;
+ 	list_for_each_entry_safe(priv, tmp, &cpufreq_dev_list, node) {
+ 		freq_qos_remove_request(priv->qos_req);
+@@ -446,43 +449,50 @@ out:
+ 	return 0;
+ }
+ 
+-static void create_thermal_message_node()
++static int mi_probe_get_max_state(struct thermal_cooling_device *cdev, unsigned long *s)
++{
++	*s = 0;
++	return 0;
++}
++
++static int mi_probe_get_cur_state(struct thermal_cooling_device *cdev, unsigned long *s)
++{
++	*s = 0;
++	return 0;
++}
++
++static int mi_probe_set_cur_state(struct thermal_cooling_device *cdev, unsigned long s)
++{
++	return 0;
++}
++
++static const struct thermal_cooling_device_ops mi_thermal_probe_ops = {
++	.get_max_state = mi_probe_get_max_state,
++	.get_cur_state = mi_probe_get_cur_state,
++	.set_cur_state = mi_probe_set_cur_state,
++};
++
++static void create_thermal_message_node(void)
+ {
+ 	int ret = 0;
+-	struct kernfs_node *sysfs_sd = NULL;
+-	struct kernfs_node *thermal_sd = NULL;
+-	struct kernfs_node *class_sd = NULL;
+-	struct class *cls = NULL;
+-	struct subsys_private *cp = NULL;
+-	struct kobject *kobj_tmp = NULL;
+-
+-	sysfs_sd = kernel_kobj->sd->parent;
+-	if (!sysfs_sd) {
+-		printk(KERN_ERR "%s: sysfs_sd is NULL\n", __func__);
++	struct thermal_cooling_device *probe_cdev;
++	const struct class *cls = NULL;
++
++	probe_cdev = thermal_cooling_device_register("mi-thermal-probe", NULL,
++						     &mi_thermal_probe_ops);
++	if (!IS_ERR(probe_cdev)) {
++		cls = probe_cdev->device.class;
++		thermal_cooling_device_unregister(probe_cdev);
+ 	} else {
+-		class_sd = kernfs_find_and_get(sysfs_sd, "class");
+-		if (!class_sd) {
+-			printk(KERN_ERR "%s:can not find class_sd\n", __func__);
+-		} else {
+-			thermal_sd = kernfs_find_and_get(class_sd, "thermal");
+-			if (thermal_sd) {
+-				kobj_tmp = (struct kobject *)thermal_sd->priv;
+-				if (kobj_tmp) {
+-					cp = to_subsys_private(kobj_tmp);
+-					cls = cp->class;
+-				} else {
+-					printk(KERN_ERR "%s:can not find thermal kobj\n", __func__);
+-				}
+-			} else {
+-				printk(KERN_ERR "%s:can not find thermal_sd\n", __func__);
+-			}
+-		}
++		pr_err("%s: failed to query thermal class: %ld\n", __func__,
++		       PTR_ERR(probe_cdev));
+ 	}
+ 	if (!mi_thermal_dev.class && cls) {
+ 		mi_thermal_dev.class = cls;
+ 		mi_thermal_dev.dev = device_create(mi_thermal_dev.class, NULL, 'H', NULL, "thermal_message");
+-		if (!mi_thermal_dev.dev) {
++		if (IS_ERR_OR_NULL(mi_thermal_dev.dev)) {
+ 			pr_err("%s create device dev err\n", __func__);
++			mi_thermal_dev.dev = NULL;
+ 			return;
+ 		}
+ 		mi_thermal_dev.attrs.attrs = mi_thermal_dev_attr_group;
+@@ -497,10 +507,12 @@ static void create_thermal_message_node()
+ static void destroy_thermal_message_node(void)
+ {
+ 	printk(KERN_ERR "%s:destroy_thermal_message_node", __func__);
+-	sysfs_remove_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);
+-	if (NULL != mi_thermal_dev.class){
+-		device_destroy(mi_thermal_dev.class,'H');
++	if (mi_thermal_dev.dev)
++		sysfs_remove_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);
++	if (NULL != mi_thermal_dev.class) {
++		device_destroy(mi_thermal_dev.class, 'H');
+ 		mi_thermal_dev.class = NULL;
++		mi_thermal_dev.dev = NULL;
+ 	}
+ }
+ 
+@@ -510,7 +522,7 @@ static void screen_state_check(struct work_struct *work)
+ 	struct device_node *node;
+ 	void *pvt_data = NULL;
+ 	int error = 0;
+-	static retry_count = 10;
++	static int retry_count = 10;
+ 
+ 	node = of_find_node_by_name(NULL, "thermal-screen");
+ 	if (!node) {
+diff --git a/tree/drivers/thermal/qcom/tsens-v2.c b/tree/drivers/thermal/qcom/tsens-v2.c
+index e3df100..970cc77 100644
+--- a/tree/drivers/thermal/qcom/tsens-v2.c
++++ b/tree/drivers/thermal/qcom/tsens-v2.c
+@@ -142,3 +142,10 @@ struct tsens_plat_data data_8996 = {
+ 	.feat		= &tsens_v2_feat,
+ 	.fields	= tsens_v2_regfields,
+ };
++
++struct tsens_plat_data data_tsens24xx = {
++	.num_sensors	= 16,
++	.ops		= &ops_generic_v2,
++	.feat		= &tsens_v2_feat,
++	.fields	= tsens_v2_regfields,
++};
+diff --git a/tree/drivers/thermal/qcom/tsens.c b/tree/drivers/thermal/qcom/tsens.c
+index 4ba792f..acdbc46 100644
+--- a/tree/drivers/thermal/qcom/tsens.c
++++ b/tree/drivers/thermal/qcom/tsens.c
+@@ -970,7 +970,7 @@ static void tsens_check_persist_data_feature(struct tsens_priv *priv,
+ 	}
+ }
+ 
+-int __init init_common(struct tsens_priv *priv)
++int init_common(struct tsens_priv *priv)
+ {
+ 	void __iomem *tm_base, *srot_base;
+ 	struct device *dev = priv->dev;
+@@ -986,7 +986,12 @@ int __init init_common(struct tsens_priv *priv)
+ 	if (op->num_resources > 1) {
+ 		/* DT with separate SROT and TM address space */
+ 		priv->tm_offset = 0;
+-		res = platform_get_resource(op, IORESOURCE_MEM, 1);
++		res = platform_get_resource_byname(op, IORESOURCE_MEM, "srot");
++		if (!res)
++			res = platform_get_resource_byname(op, IORESOURCE_MEM,
++							 "tsens_srot_physical");
++		if (!res)
++			res = platform_get_resource(op, IORESOURCE_MEM, 1);
+ 		srot_base = devm_ioremap_resource(dev, res);
+ 		if (IS_ERR(srot_base)) {
+ 			ret = PTR_ERR(srot_base);
+@@ -1005,7 +1010,12 @@ int __init init_common(struct tsens_priv *priv)
+ 	}
+ 
+ 	if (tsens_version(priv) >= VER_0_1) {
+-		res = platform_get_resource(op, IORESOURCE_MEM, 0);
++		res = platform_get_resource_byname(op, IORESOURCE_MEM, "tm");
++		if (!res)
++			res = platform_get_resource_byname(op, IORESOURCE_MEM,
++							 "tsens_tm_physical");
++		if (!res)
++			res = platform_get_resource(op, IORESOURCE_MEM, 0);
+ 		tm_base = devm_ioremap_resource(dev, res);
+ 		if (IS_ERR(tm_base)) {
+ 			ret = PTR_ERR(tm_base);
+@@ -1234,6 +1244,9 @@ static const struct of_device_id tsens_table[] = {
+ 	}, {
+ 		.compatible = "qcom,tsens-v2",
+ 		.data = &data_tsens_v2,
++	}, {
++		.compatible = "qcom,tsens24xx",
++		.data = &data_tsens24xx,
+ 	},
+ 	{}
+ };
+@@ -1256,7 +1269,18 @@ static int tsens_register_irq(struct tsens_priv *priv, char *irqname,
+ 	if (!pdev)
+ 		return -ENODEV;
+ 
+-	irq = platform_get_irq_byname(pdev, irqname);
++	irq = platform_get_irq_byname_optional(pdev, irqname);
++	if (irq == -ENXIO) {
++		const char *alt_irqname = NULL;
++
++		if (!strcmp(irqname, "uplow"))
++			alt_irqname = "tsens-upper-lower";
++		else if (!strcmp(irqname, "critical"))
++			alt_irqname = "tsens-critical";
++
++		if (alt_irqname)
++			irq = platform_get_irq_byname_optional(pdev, alt_irqname);
++	}
+ 	if (irq < 0) {
+ 		ret = irq;
+ 		/* For old DTs with no IRQ defined */
+diff --git a/tree/drivers/thermal/qcom/tsens.h b/tree/drivers/thermal/qcom/tsens.h
+index 41ffe09..c360d97 100644
+--- a/tree/drivers/thermal/qcom/tsens.h
++++ b/tree/drivers/thermal/qcom/tsens.h
+@@ -723,6 +723,6 @@ extern struct tsens_plat_data data_8226, data_8909, data_8916, data_8939, data_8
+ extern struct tsens_plat_data data_tsens_v1, data_8976, data_8956;
+ 
+ /* TSENS v2 targets */
+-extern struct tsens_plat_data data_8996, data_ipq8074, data_tsens_v2;
++extern struct tsens_plat_data data_8996, data_ipq8074, data_tsens_v2, data_tsens24xx;
+ 
+ #endif /* __QCOM_TSENS_H__ */
+-- 
+2.56.1
+
