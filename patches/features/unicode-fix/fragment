@@ -1,0 +1,3 @@
+# fs/unicode is built in already; this feature changes source only. The file
+# is listed here so the variant check has something to assert.
+CONFIG_UNICODE=y
