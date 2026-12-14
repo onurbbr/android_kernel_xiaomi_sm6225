@@ -1,0 +1,2799 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: drm: msm: import the khaje KGSL driver
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/graphics-kernel
+
+This patch records the local state of graphics-kernel: the 42 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/adreno.c b/tree/adreno.c
+index 897f98a..8f14c50 100644
+--- a/tree/adreno.c
++++ b/tree/adreno.c
+@@ -1078,6 +1078,10 @@ static u32 adreno_get_vk_device_id(struct kgsl_device *device)
+ 	return device_id;
+ }
+ 
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_LLCC
++#undef CONFIG_QCOM_LLCC_MODULE
++#endif
+ #if IS_ENABLED(CONFIG_QCOM_LLCC)
+ static int adreno_probe_llcc(struct adreno_device *adreno_dev,
+ 		struct platform_device *pdev)
+@@ -1224,15 +1228,21 @@ int adreno_device_probe(struct platform_device *pdev,
+ 	device->speed_bin = status;
+ 
+ 	status = adreno_of_get_power(adreno_dev, pdev);
++	if (status)
++		pr_err("tapas_kgsl: adreno_of_get_power -> %d\n", status);
+ 	if (status)
+ 		return status;
+ 
+ 	status = kgsl_bus_init(device, pdev);
++	if (status)
++		pr_err("tapas_kgsl: kgsl_bus_init -> %d\n", status);
+ 	if (status)
+ 		goto err;
+ 
+ 	status = kgsl_regmap_init(pdev, &device->regmap, "kgsl_3d0_reg_memory",
+ 		&adreno_regmap_ops, device);
++	if (status)
++		pr_err("tapas_kgsl: kgsl_regmap_init -> %d\n", status);
+ 	if (status)
+ 		goto err;
+ 
+@@ -1268,6 +1278,8 @@ int adreno_device_probe(struct platform_device *pdev,
+ 
+ 	/* Probe the LLCC - this could return -EPROBE_DEFER */
+ 	status = adreno_probe_llcc(adreno_dev, pdev);
++	if (status)
++		pr_err("tapas_kgsl: adreno_probe_llcc -> %d\n", status);
+ 	if (status)
+ 		goto err;
+ 
+@@ -1289,6 +1301,8 @@ int adreno_device_probe(struct platform_device *pdev,
+ 
+ 	 /* Bind the components before doing the KGSL platform probe. */
+ 	status = component_bind_all(dev, NULL);
++	if (status)
++		pr_err("tapas_kgsl: component_bind_all -> %d\n", status);
+ 	if (status)
+ 		goto err;
+ 
+@@ -1299,6 +1313,8 @@ int adreno_device_probe(struct platform_device *pdev,
+ 	device->pwrctrl.interrupt_num = status;
+ 
+ 	status = kgsl_device_platform_probe(device);
++	if (status)
++		pr_err("tapas_kgsl: kgsl_device_platform_probe -> %d\n", status);
+ 	if (status)
+ 		goto err;
+ 
+@@ -2045,7 +2061,7 @@ static int adreno_prop_gpu_model(struct kgsl_device *device,
+ {
+ 	struct kgsl_gpu_model model = {0};
+ 
+-	strlcpy(model.gpu_model, adreno_get_gpu_model(device),
++	strscpy(model.gpu_model, adreno_get_gpu_model(device),
+ 			sizeof(model.gpu_model));
+ 
+ 	return copy_prop(param, &model, sizeof(model));
+@@ -3376,11 +3392,9 @@ static int adreno_probe(struct platform_device *pdev)
+ 			&adreno_ops, match);
+ }
+ 
+-static int adreno_remove(struct platform_device *pdev)
++static void adreno_remove(struct platform_device *pdev)
+ {
+ 	component_master_del(&pdev->dev, &adreno_ops);
+-
+-	return 0;
+ }
+ 
+ #if IS_ENABLED(CONFIG_QCOM_KGSL_HIBERNATION)
+@@ -3632,5 +3646,5 @@ MODULE_DESCRIPTION("3D Graphics driver");
+ MODULE_LICENSE("GPL v2");
+ MODULE_SOFTDEP("pre: arm_smmu nvmem_qfprom socinfo");
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0))
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+ #endif
+diff --git a/tree/adreno_a3xx.c b/tree/adreno_a3xx.c
+index ffb2604..96792f8 100644
+--- a/tree/adreno_a3xx.c
++++ b/tree/adreno_a3xx.c
+@@ -764,7 +764,7 @@ static int a3xx_soft_fault_detect_read_compare(struct adreno_device *adreno_dev)
+  */
+ static void a3xx_soft_fault_timer(struct timer_list *t)
+ {
+-	struct adreno_dispatcher *dispatcher = from_timer(dispatcher,
++	struct adreno_dispatcher *dispatcher = timer_container_of(dispatcher,
+ 							t, fault_timer);
+ 	struct adreno_device *adreno_dev = container_of(dispatcher,
+ 					struct adreno_device, dispatcher);
+diff --git a/tree/adreno_a5xx.c b/tree/adreno_a5xx.c
+index 207975e..d2fae78 100644
+--- a/tree/adreno_a5xx.c
++++ b/tree/adreno_a5xx.c
+@@ -2417,7 +2417,7 @@ static bool a5xx_is_hw_collapsible(struct adreno_device *adreno_dev)
+ static void a5xx_remove(struct adreno_device *adreno_dev)
+ {
+ 	if (ADRENO_FEATURE(adreno_dev, ADRENO_PREEMPTION))
+-		del_timer(&adreno_dev->preempt.timer);
++		timer_delete(&adreno_dev->preempt.timer);
+ }
+ 
+ static void a5xx_power_stats(struct adreno_device *adreno_dev,
+diff --git a/tree/adreno_a5xx_preempt.c b/tree/adreno_a5xx_preempt.c
+index 9008cc3..4a1d839 100644
+--- a/tree/adreno_a5xx_preempt.c
++++ b/tree/adreno_a5xx_preempt.c
+@@ -72,7 +72,7 @@ static void _a5xx_preemption_done(struct adreno_device *adreno_dev)
+ 		return;
+ 	}
+ 
+-	del_timer_sync(&adreno_dev->preempt.timer);
++	timer_delete_sync(&adreno_dev->preempt.timer);
+ 
+ 	trace_adreno_preempt_done(adreno_dev->cur_rb, adreno_dev->next_rb, 0);
+ 
+@@ -203,7 +203,7 @@ void a5xx_preemption_trigger(struct adreno_device *adreno_dev)
+ 	}
+ 
+ 	/* Turn off the dispatcher timer */
+-	del_timer(&adreno_dev->dispatcher.timer);
++	timer_delete(&adreno_dev->dispatcher.timer);
+ 
+ 	/*
+ 	 * This is the most critical section - we need to take care not to race
+@@ -278,7 +278,7 @@ void a5xx_preempt_callback(struct adreno_device *adreno_dev, int bit)
+ 		return;
+ 	}
+ 
+-	del_timer(&adreno_dev->preempt.timer);
++	timer_delete(&adreno_dev->preempt.timer);
+ 
+ 	trace_adreno_preempt_done(adreno_dev->cur_rb, adreno_dev->next_rb, 0);
+ 
+diff --git a/tree/adreno_a6xx.c b/tree/adreno_a6xx.c
+index 5fd9dc8..39032dd 100755
+--- a/tree/adreno_a6xx.c
++++ b/tree/adreno_a6xx.c
+@@ -2091,7 +2091,7 @@ u64 a6xx_read_alwayson(struct adreno_device *adreno_dev)
+ static void a6xx_remove(struct adreno_device *adreno_dev)
+ {
+ 	if (ADRENO_FEATURE(adreno_dev, ADRENO_PREEMPTION))
+-		del_timer(&adreno_dev->preempt.timer);
++		timer_delete(&adreno_dev->preempt.timer);
+ }
+ 
+ static void a6xx_read_bus_stats(struct kgsl_device *device,
+diff --git a/tree/adreno_a6xx_gmu.c b/tree/adreno_a6xx_gmu.c
+index a620bf9..2560a6d 100755
+--- a/tree/adreno_a6xx_gmu.c
++++ b/tree/adreno_a6xx_gmu.c
+@@ -20,6 +20,10 @@
+ #include <linux/soc/qcom/llcc-qcom.h>
+ #include <linux/sysfs.h>
+ #include <linux/mailbox/qmp.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_COMMAND_DB
++#undef CONFIG_QCOM_COMMAND_DB_MODULE
++#endif
+ #include <soc/qcom/cmd-db.h>
+ #include <soc/qcom/boot_stats.h>
+ 
+@@ -2748,7 +2752,9 @@ static int a6xx_gmu_iommu_init(struct a6xx_gmu_device *gmu)
+ {
+ 	int ret;
+ 
+-	gmu->domain = iommu_domain_alloc(&platform_bus_type);
++	gmu->domain = iommu_paging_domain_alloc(&gmu->pdev->dev);
++	if (IS_ERR(gmu->domain))
++		gmu->domain = NULL;
+ 	if (gmu->domain == NULL) {
+ 		dev_err(&gmu->pdev->dev, "Unable to allocate GMU IOMMU domain\n");
+ 		return -ENODEV;
+@@ -3277,7 +3283,7 @@ no_gx_power:
+ 
+ 	clear_bit(GMU_PRIV_GPU_STARTED, &gmu->flags);
+ 
+-	del_timer_sync(&device->idle_timer);
++	timer_delete_sync(&device->idle_timer);
+ 
+ 	kgsl_pwrscale_sleep(device);
+ 
+@@ -3660,10 +3666,9 @@ static int a6xx_gmu_probe_dev(struct platform_device *pdev)
+ 	return component_add(&pdev->dev, &a6xx_gmu_component_ops);
+ }
+ 
+-static int a6xx_gmu_remove_dev(struct platform_device *pdev)
++static void a6xx_gmu_remove_dev(struct platform_device *pdev)
+ {
+ 	component_del(&pdev->dev, &a6xx_gmu_component_ops);
+-	return 0;
+ }
+ 
+ static const struct of_device_id a6xx_gmu_match_table[] = {
+diff --git a/tree/adreno_a6xx_hwsched.c b/tree/adreno_a6xx_hwsched.c
+index 06f59c8..e31ad08 100755
+--- a/tree/adreno_a6xx_hwsched.c
++++ b/tree/adreno_a6xx_hwsched.c
+@@ -829,7 +829,7 @@ no_gx_power:
+ 
+ 	clear_bit(GMU_PRIV_GPU_STARTED, &gmu->flags);
+ 
+-	del_timer_sync(&device->idle_timer);
++	timer_delete_sync(&device->idle_timer);
+ 
+ 	kgsl_pwrscale_sleep(device);
+ 
+diff --git a/tree/adreno_a6xx_hwsched_hfi.c b/tree/adreno_a6xx_hwsched_hfi.c
+index a5e0eaf..dc495e6 100644
+--- a/tree/adreno_a6xx_hwsched_hfi.c
++++ b/tree/adreno_a6xx_hwsched_hfi.c
+@@ -6,6 +6,10 @@
+ 
+ #include <linux/iommu.h>
+ #include <linux/sched/clock.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_MSM_PERFORMANCE
++#undef CONFIG_MSM_PERFORMANCE_MODULE
++#endif
+ #include <soc/qcom/msm_performance.h>
+ 
+ #include "adreno.h"
+@@ -1846,7 +1850,7 @@ int a6xx_hwsched_send_recurring_cmdobj(struct adreno_device *adreno_dev,
+ 	if (test_bit(CMDOBJ_RECURRING_STOP, &cmdobj->priv)) {
+ 		adreno_hwsched_retire_cmdobj(hwsched, hwsched->recurring_cmdobj);
+ 		hwsched->recurring_cmdobj = NULL;
+-		del_timer_sync(&hwsched->lsr_timer);
++		timer_delete_sync(&hwsched->lsr_timer);
+ 		if (active)
+ 			adreno_active_count_put(adreno_dev);
+ 		active = false;
+diff --git a/tree/adreno_a6xx_preempt.c b/tree/adreno_a6xx_preempt.c
+index 5155047..d366e01 100644
+--- a/tree/adreno_a6xx_preempt.c
++++ b/tree/adreno_a6xx_preempt.c
+@@ -133,7 +133,7 @@ static void _a6xx_preemption_done(struct adreno_device *adreno_dev)
+ 	 */
+ 	_power_collapse_set(adreno_dev, false);
+ 
+-	del_timer_sync(&adreno_dev->preempt.timer);
++	timer_delete_sync(&adreno_dev->preempt.timer);
+ 
+ 	kgsl_regread(device,  A6XX_CP_CONTEXT_SWITCH_LEVEL_STATUS, &status);
+ 
+@@ -268,7 +268,7 @@ void a6xx_preemption_trigger(struct adreno_device *adreno_dev, bool atomic)
+ 	}
+ 
+ 	/* Turn off the dispatcher timer */
+-	del_timer(&adreno_dev->dispatcher.timer);
++	timer_delete(&adreno_dev->dispatcher.timer);
+ 
+ 	/*
+ 	 * This is the most critical section - we need to take care not to race
+@@ -392,7 +392,7 @@ void a6xx_preemption_trigger(struct adreno_device *adreno_dev, bool atomic)
+ 	if (a6xx_fenced_write(adreno_dev, A6XX_CP_CONTEXT_SWITCH_CNTL, cntl,
+ 					FENCE_STATUS_WRITEDROPPED1_MASK)) {
+ 		adreno_dev->next_rb = NULL;
+-		del_timer(&adreno_dev->preempt.timer);
++		timer_delete(&adreno_dev->preempt.timer);
+ 		goto err;
+ 	}
+ 
+@@ -447,7 +447,7 @@ void a6xx_preemption_callback(struct adreno_device *adreno_dev, int bit)
+ 	 */
+ 	_power_collapse_set(adreno_dev, false);
+ 
+-	del_timer(&adreno_dev->preempt.timer);
++	timer_delete(&adreno_dev->preempt.timer);
+ 
+ 	kgsl_regread(device, A6XX_CP_CONTEXT_SWITCH_LEVEL_STATUS, &status);
+ 
+diff --git a/tree/adreno_a6xx_rgmu.c b/tree/adreno_a6xx_rgmu.c
+index cc9f03c..dac2622 100755
+--- a/tree/adreno_a6xx_rgmu.c
++++ b/tree/adreno_a6xx_rgmu.c
+@@ -1096,7 +1096,7 @@ no_gx_power:
+ 
+ 	clear_bit(RGMU_PRIV_GPU_STARTED, &rgmu->flags);
+ 
+-	del_timer_sync(&device->idle_timer);
++	timer_delete_sync(&device->idle_timer);
+ 
+ 	kgsl_pwrscale_sleep(device);
+ 
+@@ -1399,10 +1399,9 @@ static int a6xx_rgmu_probe_dev(struct platform_device *pdev)
+ 	return component_add(&pdev->dev, &a6xx_rgmu_component_ops);
+ }
+ 
+-static int a6xx_rgmu_remove_dev(struct platform_device *pdev)
++static void a6xx_rgmu_remove_dev(struct platform_device *pdev)
+ {
+ 	component_del(&pdev->dev, &a6xx_rgmu_component_ops);
+-	return 0;
+ }
+ 
+ static const struct of_device_id a6xx_rgmu_match_table[] = {
+diff --git a/tree/adreno_a6xx_rpmh.c b/tree/adreno_a6xx_rpmh.c
+index 9d4a10f..252543e 100644
+--- a/tree/adreno_a6xx_rpmh.c
++++ b/tree/adreno_a6xx_rpmh.c
+@@ -5,6 +5,10 @@
+  */
+ 
+ #include <linux/types.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_COMMAND_DB
++#undef CONFIG_QCOM_COMMAND_DB_MODULE
++#endif
+ #include <soc/qcom/cmd-db.h>
+ #include <soc/qcom/tcs.h>
+ 
+diff --git a/tree/adreno_dispatch.c b/tree/adreno_dispatch.c
+index 9b4f89e..b53dcf6 100644
+--- a/tree/adreno_dispatch.c
++++ b/tree/adreno_dispatch.c
+@@ -6,6 +6,10 @@
+ 
+ #include <linux/slab.h>
+ #include <linux/sysfs.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_MSM_PERFORMANCE
++#undef CONFIG_MSM_PERFORMANCE_MODULE
++#endif
+ #include <soc/qcom/msm_performance.h>
+ #include "adreno.h"
+ #include "adreno_sysfs.h"
+@@ -200,7 +204,7 @@ void adreno_dispatcher_stop_fault_timer(struct kgsl_device *device)
+ 	struct adreno_dispatcher *dispatcher = &adreno_dev->dispatcher;
+ 
+ 	if (ADRENO_FEATURE(adreno_dev, ADRENO_SOFT_FAULT_DETECT))
+-		del_timer_sync(&dispatcher->fault_timer);
++		timer_delete_sync(&dispatcher->fault_timer);
+ }
+ 
+ /**
+@@ -2023,7 +2027,7 @@ static int dispatcher_do_fault(struct adreno_device *adreno_dev)
+ 	}
+ 
+ 	/* Turn off all the timers */
+-	del_timer_sync(&dispatcher->timer);
++	timer_delete_sync(&dispatcher->timer);
+ 
+ 	adreno_dispatcher_stop_fault_timer(device);
+ 
+@@ -2032,7 +2036,7 @@ static int dispatcher_do_fault(struct adreno_device *adreno_dev)
+ 	 * disable build. Hence skip del timer if it is not initialized.
+ 	 */
+ 	if (adreno_is_preemption_enabled(adreno_dev))
+-		del_timer_sync(&adreno_dev->preempt.timer);
++		timer_delete_sync(&adreno_dev->preempt.timer);
+ 
+ 	if (gx_on)
+ 		adreno_readreg64(adreno_dev, ADRENO_REG_CP_RB_BASE,
+@@ -2479,7 +2483,7 @@ void adreno_dispatcher_fault(struct adreno_device *adreno_dev,
+  */
+ static void adreno_dispatcher_timer(struct timer_list *t)
+ {
+-	struct adreno_dispatcher *dispatcher = from_timer(dispatcher, t, timer);
++	struct adreno_dispatcher *dispatcher = timer_container_of(dispatcher, t, timer);
+ 	struct adreno_device *adreno_dev = container_of(dispatcher,
+ 					struct adreno_device, dispatcher);
+ 
+@@ -2509,7 +2513,7 @@ void adreno_dispatcher_stop(struct adreno_device *adreno_dev)
+ {
+ 	struct adreno_dispatcher *dispatcher = &adreno_dev->dispatcher;
+ 
+-	del_timer_sync(&dispatcher->timer);
++	timer_delete_sync(&dispatcher->timer);
+ 
+ 	adreno_dispatcher_stop_fault_timer(KGSL_DEVICE(adreno_dev));
+ }
+@@ -2630,7 +2634,7 @@ static void adreno_dispatcher_close(struct adreno_device *adreno_dev)
+ 	struct adreno_ringbuffer *rb;
+ 
+ 	mutex_lock(&dispatcher->mutex);
+-	del_timer_sync(&dispatcher->timer);
++	timer_delete_sync(&dispatcher->timer);
+ 
+ 	adreno_dispatcher_stop_fault_timer(KGSL_DEVICE(adreno_dev));
+ 
+diff --git a/tree/adreno_drawctxt.c b/tree/adreno_drawctxt.c
+index 623b145..da7114f 100644
+--- a/tree/adreno_drawctxt.c
++++ b/tree/adreno_drawctxt.c
+@@ -55,8 +55,8 @@ void adreno_drawctxt_dump(struct kgsl_device *device,
+ 	 * Use Spin trylock because dispatcher can acquire drawctxt->lock
+ 	 * if context is pending and the fence it is waiting on just got
+ 	 * signalled. Dispatcher acquires drawctxt->lock and tries to
+-	 * delete the sync obj timer using del_timer_sync().
+-	 * del_timer_sync() waits till timer and its pending handlers
++	 * delete the sync obj timer using timer_delete_sync().
++	 * timer_delete_sync() waits till timer and its pending handlers
+ 	 * are deleted. But if the timer expires at the same time,
+ 	 * timer handler could be waiting on drawctxt->lock leading to a
+ 	 * deadlock. To prevent this use spin_trylock_bh.
+diff --git a/tree/adreno_gen7.c b/tree/adreno_gen7.c
+index f49b472..3fdff0d 100755
+--- a/tree/adreno_gen7.c
++++ b/tree/adreno_gen7.c
+@@ -1646,7 +1646,7 @@ u64 gen7_read_alwayson(struct adreno_device *adreno_dev)
+ static void gen7_remove(struct adreno_device *adreno_dev)
+ {
+ 	if (ADRENO_FEATURE(adreno_dev, ADRENO_PREEMPTION))
+-		del_timer(&adreno_dev->preempt.timer);
++		timer_delete(&adreno_dev->preempt.timer);
+ }
+ 
+ static void gen7_read_bus_stats(struct kgsl_device *device,
+diff --git a/tree/adreno_gen7_gmu.c b/tree/adreno_gen7_gmu.c
+index d0c6d33..f52f9c0 100755
+--- a/tree/adreno_gen7_gmu.c
++++ b/tree/adreno_gen7_gmu.c
+@@ -20,6 +20,10 @@
+ #include <linux/soc/qcom/llcc-qcom.h>
+ #include <linux/sysfs.h>
+ #include <linux/mailbox/qmp.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_COMMAND_DB
++#undef CONFIG_QCOM_COMMAND_DB_MODULE
++#endif
+ #include <soc/qcom/cmd-db.h>
+ 
+ #include "adreno.h"
+@@ -2328,7 +2332,9 @@ static int gen7_gmu_iommu_init(struct gen7_gmu_device *gmu)
+ {
+ 	int ret;
+ 
+-	gmu->domain = iommu_domain_alloc(&platform_bus_type);
++	gmu->domain = iommu_paging_domain_alloc(&gmu->pdev->dev);
++	if (IS_ERR(gmu->domain))
++		gmu->domain = NULL;
+ 	if (gmu->domain == NULL) {
+ 		dev_err(&gmu->pdev->dev, "Unable to allocate GMU IOMMU domain\n");
+ 		return -ENODEV;
+@@ -2847,7 +2853,7 @@ no_gx_power:
+ 
+ 	clear_bit(GMU_PRIV_GPU_STARTED, &gmu->flags);
+ 
+-	del_timer_sync(&device->idle_timer);
++	timer_delete_sync(&device->idle_timer);
+ 
+ 	kgsl_pwrscale_sleep(device);
+ 
+@@ -3224,10 +3230,9 @@ static int gen7_gmu_probe_dev(struct platform_device *pdev)
+ 	return component_add(&pdev->dev, &gen7_gmu_component_ops);
+ }
+ 
+-static int gen7_gmu_remove_dev(struct platform_device *pdev)
++static void gen7_gmu_remove_dev(struct platform_device *pdev)
+ {
+ 	component_del(&pdev->dev, &gen7_gmu_component_ops);
+-	return 0;
+ }
+ 
+ static const struct of_device_id gen7_gmu_match_table[] = {
+diff --git a/tree/adreno_gen7_hwsched.c b/tree/adreno_gen7_hwsched.c
+index 5043456..6ff88ee 100755
+--- a/tree/adreno_gen7_hwsched.c
++++ b/tree/adreno_gen7_hwsched.c
+@@ -944,7 +944,7 @@ no_gx_power:
+ 
+ 	clear_bit(GMU_PRIV_GPU_STARTED, &gmu->flags);
+ 
+-	del_timer_sync(&device->idle_timer);
++	timer_delete_sync(&device->idle_timer);
+ 
+ 	kgsl_pwrscale_sleep(device);
+ 
+diff --git a/tree/adreno_gen7_hwsched_hfi.c b/tree/adreno_gen7_hwsched_hfi.c
+index 017d7a8..b731f53 100644
+--- a/tree/adreno_gen7_hwsched_hfi.c
++++ b/tree/adreno_gen7_hwsched_hfi.c
+@@ -6,6 +6,10 @@
+ 
+ #include <linux/iommu.h>
+ #include <linux/sched/clock.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_MSM_PERFORMANCE
++#undef CONFIG_MSM_PERFORMANCE_MODULE
++#endif
+ #include <soc/qcom/msm_performance.h>
+ 
+ #include "adreno.h"
+@@ -2352,7 +2356,7 @@ int gen7_hwsched_send_recurring_cmdobj(struct adreno_device *adreno_dev,
+ 
+ 	if (test_bit(CMDOBJ_RECURRING_STOP, &cmdobj->priv)) {
+ 		adreno_hwsched_retire_cmdobj(hwsched, hwsched->recurring_cmdobj);
+-		del_timer_sync(&hwsched->lsr_timer);
++		timer_delete_sync(&hwsched->lsr_timer);
+ 		hwsched->recurring_cmdobj = NULL;
+ 		if (active)
+ 			adreno_active_count_put(adreno_dev);
+diff --git a/tree/adreno_gen7_preempt.c b/tree/adreno_gen7_preempt.c
+index a233eb5..77b1340 100644
+--- a/tree/adreno_gen7_preempt.c
++++ b/tree/adreno_gen7_preempt.c
+@@ -106,7 +106,7 @@ static void _gen7_preemption_done(struct adreno_device *adreno_dev)
+ 
+ 	adreno_dev->preempt.count++;
+ 
+-	del_timer_sync(&adreno_dev->preempt.timer);
++	timer_delete_sync(&adreno_dev->preempt.timer);
+ 
+ 	kgsl_regread(device, GEN7_CP_CONTEXT_SWITCH_LEVEL_STATUS, &status);
+ 
+@@ -241,7 +241,7 @@ void gen7_preemption_trigger(struct adreno_device *adreno_dev, bool atomic)
+ 	}
+ 
+ 	/* Turn off the dispatcher timer */
+-	del_timer(&adreno_dev->dispatcher.timer);
++	timer_delete(&adreno_dev->dispatcher.timer);
+ 
+ 	/*
+ 	 * This is the most critical section - we need to take care not to race
+@@ -364,7 +364,7 @@ void gen7_preemption_trigger(struct adreno_device *adreno_dev, bool atomic)
+ 	if (gen7_fenced_write(adreno_dev, GEN7_CP_CONTEXT_SWITCH_CNTL, cntl,
+ 					FENCE_STATUS_WRITEDROPPED1_MASK)) {
+ 		adreno_dev->next_rb = NULL;
+-		del_timer(&adreno_dev->preempt.timer);
++		timer_delete(&adreno_dev->preempt.timer);
+ 		goto err;
+ 	}
+ 
+@@ -419,7 +419,7 @@ void gen7_preemption_callback(struct adreno_device *adreno_dev, int bit)
+ 	 */
+ 	_power_collapse_set(adreno_dev, false);
+ 
+-	del_timer(&adreno_dev->preempt.timer);
++	timer_delete(&adreno_dev->preempt.timer);
+ 
+ 	kgsl_regread(device, GEN7_CP_CONTEXT_SWITCH_LEVEL_STATUS, &status);
+ 
+diff --git a/tree/adreno_gen7_rpmh.c b/tree/adreno_gen7_rpmh.c
+index 922e617..72e34e4 100644
+--- a/tree/adreno_gen7_rpmh.c
++++ b/tree/adreno_gen7_rpmh.c
+@@ -5,6 +5,10 @@
+  */
+ 
+ #include <linux/types.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_COMMAND_DB
++#undef CONFIG_QCOM_COMMAND_DB_MODULE
++#endif
+ #include <soc/qcom/cmd-db.h>
+ #include <soc/qcom/tcs.h>
+ 
+diff --git a/tree/adreno_hwsched.c b/tree/adreno_hwsched.c
+index c5591fc..242ae21 100755
+--- a/tree/adreno_hwsched.c
++++ b/tree/adreno_hwsched.c
+@@ -6,6 +6,10 @@
+ 
+ #include <dt-bindings/soc/qcom,ipcc.h>
+ #include <linux/soc/qcom/msm_hw_fence.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_MSM_PERFORMANCE
++#undef CONFIG_MSM_PERFORMANCE_MODULE
++#endif
+ #include <soc/qcom/msm_performance.h>
+ 
+ #include "adreno.h"
+diff --git a/tree/adreno_profile.c b/tree/adreno_profile.c
+index 925d9e8..600b9e6 100644
+--- a/tree/adreno_profile.c
++++ b/tree/adreno_profile.c
+@@ -296,7 +296,7 @@ static bool _add_to_assignments_list(struct adreno_profile *profile,
+ 	entry->offset = offset;
+ 	entry->offset_hi = offset_hi;
+ 
+-	strlcpy(entry->name, str, sizeof(entry->name));
++	strscpy(entry->name, str, sizeof(entry->name));
+ 
+ 	profile->assignment_count++;
+ 
+diff --git a/tree/adreno_ringbuffer.c b/tree/adreno_ringbuffer.c
+index 3d8af5a..0798a53 100644
+--- a/tree/adreno_ringbuffer.c
++++ b/tree/adreno_ringbuffer.c
+@@ -6,6 +6,10 @@
+ #include <linux/interconnect.h>
+ #include <linux/sched/clock.h>
+ #include <linux/slab.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_DCVS
++#undef CONFIG_QCOM_DCVS_MODULE
++#endif
+ #include <soc/qcom/dcvs.h>
+ 
+ #include "a3xx_reg.h"
+@@ -156,7 +160,7 @@ int adreno_ringbuffer_setup(struct adreno_device *adreno_dev,
+ 
+ void adreno_preemption_timer(struct timer_list *t)
+ {
+-	struct adreno_preemption *preempt = from_timer(preempt, t, timer);
++	struct adreno_preemption *preempt = timer_container_of(preempt, t, timer);
+ 	struct adreno_device *adreno_dev = container_of(preempt,
+ 						struct adreno_device, preempt);
+ 
+diff --git a/tree/adreno_snapshot.c b/tree/adreno_snapshot.c
+index 60fdf30..64d65cd 100755
+--- a/tree/adreno_snapshot.c
++++ b/tree/adreno_snapshot.c
+@@ -982,8 +982,8 @@ static void adreno_snapshot_os(struct kgsl_device *device,
+ 
+ 	header->osid = KGSL_SNAPSHOT_OS_LINUX_V4;
+ 
+-	strlcpy(header->release, init_utsname()->release, sizeof(header->release));
+-	strlcpy(header->version, init_utsname()->version, sizeof(header->version));
++	strscpy(header->release, init_utsname()->release, sizeof(header->release));
++	strscpy(header->version, init_utsname()->version, sizeof(header->version));
+ 
+ 	header->seconds = ktime_get_real_seconds();
+ 	header->power_flags = device->pwrctrl.power_flags;
+@@ -1000,14 +1000,14 @@ static void adreno_snapshot_os(struct kgsl_device *device,
+ 	if (guilty) {
+ 		header->current_context = guilty->id;
+ 		header->pid = guilty->tid;
+-		strlcpy(header->comm, guilty->proc_priv->comm,
++		strscpy(header->comm, guilty->proc_priv->comm,
+ 			sizeof(header->comm));
+ 	}
+ 
+ 	if (guilty_lpac) {
+ 		header->current_context_lpac = guilty_lpac->id;
+ 		header->pid_lpac = guilty_lpac->tid;
+-		strlcpy(header->comm_lpac, guilty_lpac->proc_priv->comm,
++		strscpy(header->comm_lpac, guilty_lpac->proc_priv->comm,
+ 			sizeof(header->comm_lpac));
+ 	}
+ 
+diff --git a/tree/adreno_trace.h b/tree/adreno_trace.h
+index 9db8a8f..bbd1ed4 100644
+--- a/tree/adreno_trace.h
++++ b/tree/adreno_trace.h
+@@ -478,7 +478,7 @@ TRACE_EVENT(kgsl_a3xx_irq_status,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, adreno_dev->dev.name);
++		__assign_str(device_name);
+ 		__entry->status = status;
+ 	),
+ 
+@@ -536,7 +536,7 @@ TRACE_EVENT(kgsl_a5xx_irq_status,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, adreno_dev->dev.name);
++		__assign_str(device_name);
+ 		__entry->status = status;
+ 	),
+ 
+@@ -606,7 +606,7 @@ TRACE_EVENT(kgsl_gen7_irq_status,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, adreno_dev->dev.name);
++		__assign_str(device_name);
+ 		__entry->status = status;
+ 	),
+ 
+diff --git a/tree/governor_msm_adreno_tz.c b/tree/governor_msm_adreno_tz.c
+index d746a97..351e5cc 100644
+--- a/tree/governor_msm_adreno_tz.c
++++ b/tree/governor_msm_adreno_tz.c
+@@ -7,6 +7,7 @@
+ #include <linux/devfreq.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/math64.h>
++#include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/spinlock.h>
+ #include <linux/slab.h>
+diff --git a/tree/kgsl.c b/tree/kgsl.c
+index 3624b1a..ccf0df1 100755
+--- a/tree/kgsl.c
++++ b/tree/kgsl.c
+@@ -14,6 +14,7 @@
+ #include <linux/fdtable.h>
+ #include <linux/io.h>
+ #include <linux/mem-buf.h>
++#include <linux/sched/mm.h>
+ #include <linux/mman.h>
+ #include <linux/mm_types.h>
+ #include <linux/msm_kgsl.h>
+@@ -38,6 +39,8 @@
+ #include "kgsl_sync.h"
+ #include "kgsl_sysfs.h"
+ #include "kgsl_trace.h"
++/* 6.18 has no nth_page(): the memmap is contiguous */
++#define __tapas_nth_page(page, n) ((page) + (n))
+ 
+ #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_OSVELTE)
+ #include "mm_osvelte/sys-memstat.h"
+@@ -376,13 +379,13 @@ static void kgsl_destroy_anon(struct kgsl_memdesc *memdesc)
+ 			 * were writable by the GPU.
+ 			 */
+ 			if (!(memdesc->flags & KGSL_MEMFLAGS_GPUREADONLY))
+-				set_page_dirty_lock(nth_page(page, j));
++				set_page_dirty_lock(__tapas_nth_page(page, j));
+ 
+ 			/*
+ 			 * Put the page reference taken using get_user_pages
+ 			 * during memdesc_sg_virt.
+ 			 */
+-			put_page(nth_page(page, j));
++			put_page(__tapas_nth_page(page, j));
+ 		}
+ 	}
+ 
+@@ -1170,7 +1173,7 @@ static void _log_gpu_work_events(struct work_struct *work)
+ 
+ static void kgsl_work_period_timer(struct timer_list *t)
+ {
+-	struct kgsl_device *device = from_timer(device, t, work_period_timer);
++	struct kgsl_device *device = timer_container_of(device, t, work_period_timer);
+ 
+ 	queue_work(kgsl_driver.lockless_workqueue, &device->work_period_ws);
+ }
+@@ -2914,7 +2917,7 @@ static int memdesc_sg_virt(struct kgsl_memdesc *memdesc, unsigned long useraddr)
+ 		goto out;
+ 	}
+ 
+-	npages = get_user_pages(useraddr, sglen, write, pages, NULL);
++	npages = get_user_pages(useraddr, sglen, write, pages);
+ 	mmap_read_unlock(current->mm);
+ 
+ 	ret = (npages < 0) ? (int)npages : 0;
+@@ -4503,7 +4506,7 @@ kgsl_mmap_memstore(struct file *file, struct kgsl_device *device,
+ 	if (vma->vm_flags & VM_WRITE)
+ 		return -EPERM;
+ 
+-	vma->vm_flags &= ~VM_MAYWRITE;
++	vm_flags_clear(vma, VM_MAYWRITE);
+ 
+ 	if (memdesc->size  != vma_size) {
+ 		dev_err(device->dev, "Cannot partially map the memstore\n");
+@@ -4512,7 +4515,7 @@ kgsl_mmap_memstore(struct file *file, struct kgsl_device *device,
+ 
+ 	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+ 	vma->vm_private_data = memdesc;
+-	vma->vm_flags |= memdesc->ops->vmflags;
++	vm_flags_set(vma, memdesc->ops->vmflags);
+ 	vma->vm_ops = &kgsl_memstore_vm_ops;
+ 	vma->vm_file = file;
+ 
+@@ -4690,7 +4693,7 @@ static unsigned long set_svm_area(struct file *file,
+ 	 * Do additoinal constraints checking on the address. Passing MAP_FIXED
+ 	 * ensures that the address we want gets checked
+ 	 */
+-	ret = current->mm->get_unmapped_area(file, addr, len, 0,
++	ret = mm_get_unmapped_area(current->mm, file, addr, len, 0,
+ 		flags & MAP_FIXED);
+ 
+ 	/* If it passes, attempt to set the region in the SVM */
+@@ -4791,7 +4794,7 @@ kgsl_get_unmapped_area(struct file *file, unsigned long addr,
+ 	}
+ 
+ 	if (!kgsl_memdesc_use_cpu_map(&entry->memdesc)) {
+-		val = current->mm->get_unmapped_area(file, addr, len, 0, flags);
++		val = mm_get_unmapped_area(current->mm, file, addr, len, 0, flags);
+ 		if (IS_ERR_VALUE(val))
+ 			dev_err_ratelimited(device->dev,
+ 					       "get_unmapped_area: pid %d addr %lx pgoff %lx len %ld failed error %d\n",
+@@ -4840,7 +4843,7 @@ static int kgsl_mmap(struct file *file, struct vm_area_struct *vma)
+ 	if (ret)
+ 		return ret;
+ 
+-	vma->vm_flags |= entry->memdesc.ops->vmflags;
++	vm_flags_set(vma, entry->memdesc.ops->vmflags);
+ 
+ 	vma->vm_private_data = entry;
+ 
+@@ -5170,7 +5173,7 @@ error:
+ 
+ void kgsl_device_platform_remove(struct kgsl_device *device)
+ {
+-	del_timer(&device->work_period_timer);
++	timer_delete(&device->work_period_timer);
+ 
+ 	kthread_destroy_worker(device->events_worker);
+ 
+@@ -5268,7 +5271,7 @@ int __init kgsl_core_init(void)
+ 		goto err;
+ 	}
+ 
+-	kgsl_driver.class = class_create(THIS_MODULE, "kgsl");
++	kgsl_driver.class = class_create("kgsl");
+ 
+ 	if (IS_ERR(kgsl_driver.class)) {
+ 		result = PTR_ERR(kgsl_driver.class);
+diff --git a/tree/kgsl_drawobj.c b/tree/kgsl_drawobj.c
+index 1239daa..e0f31d0 100644
+--- a/tree/kgsl_drawobj.c
++++ b/tree/kgsl_drawobj.c
+@@ -144,7 +144,7 @@ void kgsl_dump_syncpoints(struct kgsl_device *device,
+ static void syncobj_timer(struct timer_list *t)
+ {
+ 	struct kgsl_device *device;
+-	struct kgsl_drawobj_sync *syncobj = from_timer(syncobj, t, timer);
++	struct kgsl_drawobj_sync *syncobj = timer_container_of(syncobj, t, timer);
+ 	struct kgsl_drawobj *drawobj;
+ 	struct kgsl_drawobj_sync_event *event;
+ 	unsigned int i;
+@@ -203,8 +203,19 @@ static void syncobj_timer(struct timer_list *t)
+ 					&fence->flags);
+ 			const char *str = NULL;
+ 
+-			if (fence->ops->signaled && fence->ops->signaled(fence))
+-				retired = true;
++		if (test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags) ||
++		    (rcu_access_pointer(fence->ops) &&
++		     ({
++			const struct dma_fence_ops *ops;
++			bool ret;
++
++			rcu_read_lock();
++			ops = rcu_dereference(fence->ops);
++			ret = ops && ops->signaled && ops->signaled(fence);
++			rcu_read_unlock();
++			ret;
++		     })))
++			retired = true;
+ 
+ 			if (!retired)
+ 				str = "not retired";
+@@ -249,7 +260,7 @@ static bool drawobj_sync_expire(struct kgsl_device *device,
+ 	 * for dispatch
+ 	 */
+ 	if (!kgsl_drawobj_events_pending(event->syncobj)) {
+-		del_timer(&syncobj->timer);
++		timer_delete(&syncobj->timer);
+ 
+ 		if (device->ftbl->drawctxt_sched)
+ 			device->ftbl->drawctxt_sched(device,
+@@ -305,9 +316,11 @@ static void trace_syncpoint_timeline_fence(struct kgsl_drawobj_sync *syncobj,
+ 	for (i = 0; i < num_fences; i++) {
+ 		char fence_name[KGSL_FENCE_NAME_LEN];
+ 
++		rcu_read_lock();
+ 		snprintf(fence_name, sizeof(fence_name), "%s:%llu",
+-			fences[i]->ops->get_timeline_name(fences[i]),
++			dma_fence_timeline_name(fences[i]),
+ 			fences[i]->seqno);
++		rcu_read_unlock();
+ 		if (expire) {
+ 			trace_syncpoint_fence_expire(syncobj, fence_name);
+ 			log_kgsl_syncpoint_fence_expire_event(
+@@ -342,7 +355,7 @@ static void syncobj_destroy(struct kgsl_drawobj *drawobj)
+ 	unsigned int i;
+ 
+ 	/* Zap the canary timer */
+-	del_timer_sync(&syncobj->timer);
++	timer_delete_sync(&syncobj->timer);
+ 
+ 	/*
+ 	 * Clear all pending events - this will render any subsequent async
+diff --git a/tree/kgsl_eventlog.c b/tree/kgsl_eventlog.c
+index e60ecce..7330f6f 100644
+--- a/tree/kgsl_eventlog.c
++++ b/tree/kgsl_eventlog.c
+@@ -182,7 +182,7 @@ void log_kgsl_syncpoint_fence_event(u32 id, char *fence_name)
+ 
+ 	entry->id = id;
+ 	memset(entry->name, 0, sizeof(entry->name));
+-	strlcpy(entry->name, fence_name, sizeof(entry->name));
++	strscpy(entry->name, fence_name, sizeof(entry->name));
+ }
+ 
+ void log_kgsl_syncpoint_fence_expire_event(u32 id, char *fence_name)
+@@ -198,7 +198,7 @@ void log_kgsl_syncpoint_fence_expire_event(u32 id, char *fence_name)
+ 
+ 	entry->id = id;
+ 	memset(entry->name, 0, sizeof(entry->name));
+-	strlcpy(entry->name, fence_name, sizeof(entry->name));
++	strscpy(entry->name, fence_name, sizeof(entry->name));
+ }
+ 
+ void log_kgsl_timeline_fence_alloc_event(u32 id, u64 seqno)
+diff --git a/tree/kgsl_gmu_core.c b/tree/kgsl_gmu_core.c
+index c234411..7203dc7 100755
+--- a/tree/kgsl_gmu_core.c
++++ b/tree/kgsl_gmu_core.c
+@@ -190,7 +190,7 @@ int gmu_core_map_memdesc(struct iommu_domain *domain, struct kgsl_memdesc *memde
+ 
+ 	if (!memdesc->pages) {
+ 		mapped = iommu_map_sg(domain, gmuaddr, memdesc->sgt->sgl,
+-			memdesc->sgt->nents, attrs);
++			memdesc->sgt->nents, attrs, GFP_KERNEL);
+ 	} else {
+ 		struct sg_table sgt = { 0 };
+ 		int ret;
+@@ -201,7 +201,7 @@ int gmu_core_map_memdesc(struct iommu_domain *domain, struct kgsl_memdesc *memde
+ 		if (ret)
+ 			return ret;
+ 
+-		mapped = iommu_map_sg(domain, gmuaddr, sgt.sgl, sgt.nents, attrs);
++		mapped = iommu_map_sg(domain, gmuaddr, sgt.sgl, sgt.nents, attrs, GFP_KERNEL);
+ 		sg_free_table(&sgt);
+ 	}
+ 
+diff --git a/tree/kgsl_iommu.c b/tree/kgsl_iommu.c
+index ba57dd1..208a79f 100755
+--- a/tree/kgsl_iommu.c
++++ b/tree/kgsl_iommu.c
+@@ -16,6 +16,10 @@
+ #include <linux/delay.h>
+ #include <linux/qcom_scm.h>
+ #include <linux/random.h>
++#include <linux/of_device.h>
++#ifndef get_random_int
++#define get_random_int() get_random_u32()
++#endif
+ #include <linux/regulator/consumer.h>
+ #include <linux/version.h>
+ #include <soc/qcom/secure_buffer.h>
+@@ -271,23 +275,11 @@ static void kgsl_iommu_flush_tlb(struct kgsl_mmu *mmu)
+ 
+ static int _iopgtbl_unmap(struct kgsl_iommu_pt *pt, u64 gpuaddr, size_t size)
+ {
+-	struct io_pgtable_ops *ops = pt->pgtbl_ops;
+ 	int ret = 0;
+ 
+-	if (ops->unmap_pages) {
+-		ret = _iopgtbl_unmap_pages(pt, gpuaddr, size);
+-		if (ret)
+-			return ret;
+-		goto flush;
+-	}
+-
+-	while (size) {
+-		if ((ops->unmap(ops, gpuaddr, PAGE_SIZE, NULL)) != PAGE_SIZE)
+-			return -EINVAL;
+-
+-		gpuaddr += PAGE_SIZE;
+-		size -= PAGE_SIZE;
+-	}
++	ret = _iopgtbl_unmap_pages(pt, gpuaddr, size);
++	if (ret)
++		return ret;
+ 
+ flush:
+ 	/*
+@@ -321,32 +313,24 @@ static size_t _iopgtbl_map_sg(struct kgsl_iommu_pt *pt, u64 gpuaddr,
+ 	u64 addr = gpuaddr;
+ 	int ret, i;
+ 
+-	if (ops->map_sg) {
+-		ret = ops->map_sg(ops, addr, sgt->sgl, sgt->nents, prot,
+-			GFP_KERNEL, &mapped);
+-		if (ret) {
+-			_iopgtbl_unmap(pt, gpuaddr, mapped);
+-			return 0;
+-		}
+-		return mapped;
+-	}
+-
+ 	for_each_sg(sgt->sgl, sg, sgt->nents, i) {
+ 		size_t size = sg->length;
+ 		phys_addr_t phys = sg_phys(sg);
+ 
+ 		while (size) {
+-			ret = ops->map(ops, addr, phys, PAGE_SIZE, prot, GFP_KERNEL);
++			size_t pgcount = size / PAGE_SIZE;
++			size_t map_mapped = 0;
+ 
++			ret = ops->map_pages(ops, addr, phys, PAGE_SIZE, pgcount, prot, GFP_KERNEL, &map_mapped);
+ 			if (ret) {
+ 				_iopgtbl_unmap(pt, gpuaddr, mapped);
+ 				return 0;
+ 			}
+ 
+-			phys += PAGE_SIZE;
+-			mapped += PAGE_SIZE;
+-			addr += PAGE_SIZE;
+-			size -= PAGE_SIZE;
++			phys += map_mapped;
++			mapped += map_mapped;
++			addr += map_mapped;
++			size -= map_mapped;
+ 		}
+ 	}
+ 
+@@ -423,8 +407,10 @@ static size_t _iopgtbl_map_page_to_range(struct kgsl_iommu_pt *pt,
+ 	int ret;
+ 
+ 	while (range) {
+-		ret = ops->map(ops, addr, page_to_phys(page), PAGE_SIZE,
+-			prot, GFP_KERNEL);
++		size_t map_mapped = 0;
++
++		ret = ops->map_pages(ops, addr, page_to_phys(page), PAGE_SIZE,
++			1, prot, GFP_KERNEL, &map_mapped);
+ 		if (ret) {
+ 			_iopgtbl_unmap(pt, gpuaddr, mapped);
+ 			return 0;
+@@ -554,7 +540,7 @@ static size_t _iommu_map_page_to_range(struct iommu_domain *domain,
+ 
+ 	while (range) {
+ 		int ret = iommu_map(domain, addr, page_to_phys(page),
+-			PAGE_SIZE, prot);
++			PAGE_SIZE, prot, GFP_KERNEL);
+ 		if (ret) {
+ 			iommu_unmap(domain, gpuaddr, mapped);
+ 			return 0;
+@@ -575,7 +561,7 @@ static ssize_t _iommu_map_sg(struct iommu_domain *domain, u64 gpuaddr,
+ 	if (gpuaddr & (1ULL << 48))
+ 		gpuaddr |= 0xffff000000000000;
+ 
+-	return iommu_map_sg(domain, gpuaddr, sgt->sgl, sgt->orig_nents, prot);
++	return iommu_map_sg(domain, gpuaddr, sgt->sgl, sgt->orig_nents, prot, GFP_KERNEL);
+ }
+ 
+ static int
+@@ -2344,7 +2330,9 @@ static int kgsl_iommu_setup_context(struct kgsl_mmu *mmu,
+ 	dev_set_drvdata(&pdev->dev, &context->adreno_smmu);
+ 
+ 	/* Create a new context */
+-	context->domain = iommu_domain_alloc(&platform_bus_type);
++	context->domain = iommu_paging_domain_alloc(&pdev->dev);
++	if (IS_ERR(context->domain))
++		context->domain = NULL;
+ 	if (!context->domain) {
+ 		/*FIXME: Put back the pdev here? */
+ 		return -ENODEV;
+@@ -2471,7 +2459,9 @@ static int iommu_probe_secure_context(struct kgsl_device *device,
+ 	context->pdev = pdev;
+ 	ratelimit_default_init(&context->ratelimit);
+ 
+-	context->domain = iommu_domain_alloc(&platform_bus_type);
++	context->domain = iommu_paging_domain_alloc(&pdev->dev);
++	if (IS_ERR(context->domain))
++		context->domain = NULL;
+ 	if (!context->domain) {
+ 		/* FIXME: put away the device */
+ 		return -ENODEV;
+diff --git a/tree/kgsl_mmu.c b/tree/kgsl_mmu.c
+index 474ec58..fa88b28 100644
+--- a/tree/kgsl_mmu.c
++++ b/tree/kgsl_mmu.c
+@@ -686,18 +686,17 @@ static int kgsl_mmu_dev_probe(struct platform_device *pdev)
+ 	return component_add(&pdev->dev, &kgsl_mmu_component_ops);
+ }
+ 
+-static int kgsl_mmu_dev_remove(struct platform_device *pdev)
++static void kgsl_mmu_dev_remove(struct platform_device *pdev)
+ {
+ 	if (of_device_is_compatible(pdev->dev.of_node,
+ 				"qcom,smmu-kgsl-cb")) {
+ 		component_del(&pdev->dev, &kgsl_mmu_cb_component_ops);
+-		return 0;
++		return;
+ 	}
+ 
+ 	component_del(&pdev->dev, &kgsl_mmu_component_ops);
+ 
+ 	of_platform_depopulate(&pdev->dev);
+-	return 0;
+ }
+ 
+ static const struct of_device_id mmu_match_table[] = {
+diff --git a/tree/kgsl_pool.c b/tree/kgsl_pool.c
+index f092816..33c1f23 100644
+--- a/tree/kgsl_pool.c
++++ b/tree/kgsl_pool.c
+@@ -16,6 +16,8 @@
+ #include "kgsl_pool.h"
+ #include "kgsl_sharedmem.h"
+ #include "kgsl_trace.h"
++/* 6.18 has no nth_page(): the memmap is contiguous */
++#define __tapas_nth_page(page, n) ((page) + (n))
+ 
+ #ifdef CONFIG_QCOM_KGSL_SORT_POOL
+ 
+@@ -528,7 +530,7 @@ done:
+ 	kgsl_zero_page(page, order, dev);
+ 
+ 	for (j = 0; j < (*page_size >> PAGE_SHIFT); j++) {
+-		p = nth_page(page, j);
++		p = __tapas_nth_page(page, j);
+ 		pages[pcount] = p;
+ 		pcount++;
+ 	}
+diff --git a/tree/kgsl_pwrctrl.c b/tree/kgsl_pwrctrl.c
+index d6cec80..19ab971 100755
+--- a/tree/kgsl_pwrctrl.c
++++ b/tree/kgsl_pwrctrl.c
+@@ -13,6 +13,10 @@
+ #include <linux/slab.h>
+ #include <linux/thermal.h>
+ #include <linux/msm_kgsl.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_DCVS
++#undef CONFIG_QCOM_DCVS_MODULE
++#endif
+ #include <soc/qcom/dcvs.h>
+ 
+ #include "kgsl_device.h"
+@@ -1514,7 +1518,7 @@ void kgsl_pwrctrl_irq(struct kgsl_device *device, bool state)
+ 
+ static void kgsl_minbw_timer(struct timer_list *t)
+ {
+-	struct kgsl_pwrctrl *pwr = from_timer(pwr, t, minbw_timer);
++	struct kgsl_pwrctrl *pwr = timer_container_of(pwr, t, minbw_timer);
+ 	struct kgsl_device *device = container_of(pwr,
+ 					struct kgsl_device, pwrctrl);
+ 
+@@ -1817,7 +1821,7 @@ done:
+ 
+ void kgsl_timer(struct timer_list *t)
+ {
+-	struct kgsl_device *device = from_timer(device, t, idle_timer);
++	struct kgsl_device *device = timer_container_of(device, t, idle_timer);
+ 
+ 	if (device->requested_state != KGSL_STATE_SUSPEND) {
+ 		kgsl_pwrctrl_request_state(device, KGSL_STATE_SLUMBER);
+@@ -1928,13 +1932,13 @@ static int _init(struct kgsl_device *device)
+ 	case KGSL_STATE_MINBW:
+ 		fallthrough;
+ 	case KGSL_STATE_NAP:
+-		del_timer_sync(&device->pwrctrl.minbw_timer);
++		timer_delete_sync(&device->pwrctrl.minbw_timer);
+ 		/* Force power on to do the stop */
+ 		status = kgsl_pwrctrl_enable(device);
+ 		fallthrough;
+ 	case KGSL_STATE_ACTIVE:
+ 		kgsl_pwrctrl_irq(device, false);
+-		del_timer_sync(&device->idle_timer);
++		timer_delete_sync(&device->idle_timer);
+ 		device->ftbl->stop(device);
+ 		fallthrough;
+ 	case KGSL_STATE_AWARE:
+@@ -2008,7 +2012,7 @@ static int _wake(struct kgsl_device *device)
+ 		/* All settings for power level transitions are complete*/
+ 		pwr->previous_pwrlevel = pwr->active_pwrlevel;
+ 		kgsl_start_idle_timer(device);
+-		del_timer_sync(&device->pwrctrl.minbw_timer);
++		timer_delete_sync(&device->pwrctrl.minbw_timer);
+ 		break;
+ 	case KGSL_STATE_AWARE:
+ 		kgsl_pwrctrl_clk_set_options(device, true);
+@@ -2016,7 +2020,7 @@ static int _wake(struct kgsl_device *device)
+ 		kgsl_pwrctrl_set_state(device, KGSL_STATE_ACTIVE);
+ 		kgsl_pwrctrl_irq(device, true);
+ 		kgsl_start_idle_timer(device);
+-		del_timer_sync(&device->pwrctrl.minbw_timer);
++		timer_delete_sync(&device->pwrctrl.minbw_timer);
+ 		break;
+ 	default:
+ 		dev_warn(device->dev, "unhandled state %s\n",
+@@ -2055,7 +2059,7 @@ _aware(struct kgsl_device *device)
+ 		fallthrough;
+ 	case KGSL_STATE_ACTIVE:
+ 		kgsl_pwrctrl_irq(device, false);
+-		del_timer_sync(&device->idle_timer);
++		timer_delete_sync(&device->idle_timer);
+ 		break;
+ 	case KGSL_STATE_SLUMBER:
+ 		status = kgsl_pwrctrl_enable(device);
+@@ -2144,8 +2148,8 @@ _slumber(struct kgsl_device *device)
+ 	case KGSL_STATE_NAP:
+ 		fallthrough;
+ 	case KGSL_STATE_MINBW:
+-		del_timer_sync(&device->pwrctrl.minbw_timer);
+-		del_timer_sync(&device->idle_timer);
++		timer_delete_sync(&device->pwrctrl.minbw_timer);
++		timer_delete_sync(&device->idle_timer);
+ 		kgsl_pwrctrl_irq(device, false);
+ 		/* make sure power is on to stop the device*/
+ 		status = kgsl_pwrctrl_enable(device);
+diff --git a/tree/kgsl_reclaim.c b/tree/kgsl_reclaim.c
+index 1601e56..7d96355 100644
+--- a/tree/kgsl_reclaim.c
++++ b/tree/kgsl_reclaim.c
+@@ -7,6 +7,7 @@
+ #include <linux/kthread.h>
+ #include <linux/notifier.h>
+ #include <linux/shmem_fs.h>
++#include <linux/shrinker.h>
+ 
+ #include "kgsl_reclaim.h"
+ #include "kgsl_sharedmem.h"
+@@ -381,12 +382,7 @@ kgsl_reclaim_shrink_count_objects(struct shrinker *shrinker,
+ }
+ 
+ /* Shrinker callback data*/
+-static struct shrinker kgsl_reclaim_shrinker = {
+-	.count_objects = kgsl_reclaim_shrink_count_objects,
+-	.scan_objects = kgsl_reclaim_shrink_scan_objects,
+-	.seeks = DEFAULT_SEEKS,
+-	.batch = 0,
+-};
++static struct shrinker *kgsl_reclaim_shrinker;
+ 
+ void kgsl_reclaim_proc_private_init(struct kgsl_process_private *process)
+ {
+@@ -399,20 +395,26 @@ void kgsl_reclaim_proc_private_init(struct kgsl_process_private *process)
+ 
+ int kgsl_reclaim_init(void)
+ {
+-	int ret;
+-
+ 	/* Initialize shrinker */
+-	ret = register_shrinker(&kgsl_reclaim_shrinker);
+-	if (ret)
+-		pr_err("kgsl: reclaim: Failed to register shrinker\n");
+-	else
+-		INIT_WORK(&reclaim_work, kgsl_reclaim_background_work);
++	kgsl_reclaim_shrinker = shrinker_alloc(0, "kgsl-reclaim");
++	if (!kgsl_reclaim_shrinker) {
++		pr_err("kgsl: reclaim: Failed to allocate shrinker\n");
++		return -ENOMEM;
++	}
+ 
+-	return ret;
++	kgsl_reclaim_shrinker->count_objects = kgsl_reclaim_shrink_count_objects;
++	kgsl_reclaim_shrinker->scan_objects = kgsl_reclaim_shrink_scan_objects;
++	kgsl_reclaim_shrinker->seeks = DEFAULT_SEEKS;
++	kgsl_reclaim_shrinker->batch = 0;
++
++	shrinker_register(kgsl_reclaim_shrinker);
++	INIT_WORK(&reclaim_work, kgsl_reclaim_background_work);
++
++	return 0;
+ }
+ 
+ void kgsl_reclaim_close(void)
+ {
+ 	/* Unregister shrinker */
+-	unregister_shrinker(&kgsl_reclaim_shrinker);
++	shrinker_free(kgsl_reclaim_shrinker);
+ }
+diff --git a/tree/kgsl_sharedmem.c b/tree/kgsl_sharedmem.c
+index 618d0ce..78bbb3a 100644
+--- a/tree/kgsl_sharedmem.c
++++ b/tree/kgsl_sharedmem.c
+@@ -16,6 +16,8 @@
+ #include "kgsl_pool.h"
+ #include "kgsl_reclaim.h"
+ #include "kgsl_sharedmem.h"
++/* 6.18 has no nth_page(): the memmap is contiguous */
++#define __tapas_nth_page(page, n) ((page) + (n))
+ 
+ /*
+  * The user can set this from debugfs to force failed memory allocations to
+@@ -708,14 +710,20 @@ static void _dma_cache_op(struct device *dev, struct page *page,
+ 
+ 	switch (op) {
+ 	case KGSL_CACHE_OP_FLUSH:
++		/*
++		 * Linux 6.18 arm64 arch_sync_dma_for_device() only cleans the
++		 * D-cache and ignores DMA_FROM_DEVICE, so pair the clean with a
++		 * for_cpu invalidate; otherwise GPU-written cached buffers keep
++		 * stale lines on the CPU side.
++		 */
+ 		dma_sync_sg_for_device(dev, &sgl, 1, DMA_TO_DEVICE);
+-		dma_sync_sg_for_device(dev, &sgl, 1, DMA_FROM_DEVICE);
++		dma_sync_sg_for_cpu(dev, &sgl, 1, DMA_FROM_DEVICE);
+ 		break;
+ 	case KGSL_CACHE_OP_CLEAN:
+ 		dma_sync_sg_for_device(dev, &sgl, 1, DMA_TO_DEVICE);
+ 		break;
+ 	case KGSL_CACHE_OP_INV:
+-		dma_sync_sg_for_device(dev, &sgl, 1, DMA_FROM_DEVICE);
++		dma_sync_sg_for_cpu(dev, &sgl, 1, DMA_FROM_DEVICE);
+ 		break;
+ 	}
+ }
+@@ -940,7 +948,7 @@ void kgsl_get_memory_usage(char *name, size_t name_size, uint64_t memflags)
+ 	for (i = 0; memtype_attrs[i]; i++) {
+ 		memtype = container_of(memtype_attrs[i], struct kgsl_memtype, attr);
+ 		if (memtype->type == type) {
+-			strlcpy(name, memtype->attr.name, name_size);
++			strscpy(name, memtype->attr.name, name_size);
+ 			return;
+ 		}
+ 	}
+@@ -1094,6 +1102,7 @@ void kgsl_page_sync_for_device(struct device *dev, struct page *page,
+ 	sg_dma_address(&sg) = page_to_phys(page);
+ 
+ 	dma_sync_sg_for_device(dev, &sg, 1, DMA_BIDIRECTIONAL);
++	dma_sync_sg_for_cpu(dev, &sg, 1, DMA_FROM_DEVICE);
+ }
+ 
+ void kgsl_zero_page(struct page *p, unsigned int order,
+@@ -1102,7 +1111,7 @@ void kgsl_zero_page(struct page *p, unsigned int order,
+ 	int i;
+ 
+ 	for (i = 0; i < (1 << order); i++) {
+-		struct page *page = nth_page(p, i);
++		struct page *page = __tapas_nth_page(p, i);
+ 
+ 		clear_highpage(page);
+ 	}
+@@ -1285,7 +1294,7 @@ static void kgsl_free_pages_from_sgt(struct kgsl_memdesc *memdesc)
+ 
+ 		while (j < (sg->length/PAGE_SIZE)) {
+ 			count = 1 << compound_order(p);
+-			next = nth_page(p, count);
++			next = __tapas_nth_page(p, count);
+ 			kgsl_free_page(p);
+ 
+ 			p = next;
+@@ -1482,6 +1491,7 @@ static int kgsl_system_alloc_pages(u64 size, struct page ***pages,
+ 		sg_dma_address(&sg) = page_to_phys(local[i]);
+ 
+ 		dma_sync_sg_for_device(dev, &sg, 1, DMA_BIDIRECTIONAL);
++		dma_sync_sg_for_cpu(dev, &sg, 1, DMA_FROM_DEVICE);
+ 	}
+ 
+ 	*pages = local;
+diff --git a/tree/kgsl_snapshot.c b/tree/kgsl_snapshot.c
+index ac56ee2..e2b54e8 100755
+--- a/tree/kgsl_snapshot.c
++++ b/tree/kgsl_snapshot.c
+@@ -814,7 +814,7 @@ static ssize_t snapshot_control_store(struct kgsl_device *device,
+ static ssize_t snapshot_hashid_show(struct kgsl_device *device, char *buf) {
+ 	if (device->snapshot == NULL)
+ 		return 0;
+-	return strlcpy(buf, device->snapshot->snapshot_hashid, PAGE_SIZE);
++	return strscpy(buf, device->snapshot->snapshot_hashid, PAGE_SIZE);
+ }
+ 
+ static ssize_t minidump_test_store(struct kgsl_device *device,
+@@ -841,7 +841,7 @@ static ssize_t minidump_test_store(struct kgsl_device *device,
+ 
+ /* Dump the sysfs binary data to the user */
+ static ssize_t snapshot_show(struct file *filep, struct kobject *kobj,
+-	struct bin_attribute *attr, char *buf, loff_t off,
++	const struct bin_attribute *attr, char *buf, loff_t off,
+ 	size_t count)
+ {
+ 	struct kgsl_device *device = kobj_to_device(kobj);
+@@ -969,7 +969,7 @@ static ssize_t force_panic_show(struct kgsl_device *device, char *buf)
+ static ssize_t force_panic_store(struct kgsl_device *device, const char *buf,
+ 	size_t count)
+ {
+-	if (strtobool(buf, &device->force_panic))
++	if (kstrtobool(buf, &device->force_panic))
+ 		return -EINVAL;
+ 	return count;
+ }
+@@ -1002,7 +1002,7 @@ static ssize_t prioritize_unrecoverable_show(
+ static ssize_t prioritize_unrecoverable_store(
+ 		struct kgsl_device *device, const char *buf, size_t count)
+ {
+-	if (strtobool(buf, &device->prioritize_unrecoverable))
++	if (kstrtobool(buf, &device->prioritize_unrecoverable))
+ 		return -EINVAL;
+ 
+ 	return count;
+@@ -1019,7 +1019,7 @@ static ssize_t snapshot_crashdumper_show(struct kgsl_device *device, char *buf)
+ static ssize_t snapshot_crashdumper_store(struct kgsl_device *device,
+ 	const char *buf, size_t count)
+ {
+-	if (strtobool(buf, &device->snapshot_crashdumper))
++	if (kstrtobool(buf, &device->snapshot_crashdumper))
+ 		return -EINVAL;
+ 	return count;
+ }
+@@ -1043,7 +1043,7 @@ static ssize_t snapshot_legacy_show(struct kgsl_device *device, char *buf)
+ static ssize_t snapshot_legacy_store(struct kgsl_device *device,
+ 	const char *buf, size_t count)
+ {
+-	if (strtobool(buf, &device->snapshot_legacy))
++	if (kstrtobool(buf, &device->snapshot_legacy))
+ 		return -EINVAL;
+ 
+ 	return count;
+diff --git a/tree/kgsl_sync.c b/tree/kgsl_sync.c
+index 18e99ef..7c3f61e 100644
+--- a/tree/kgsl_sync.c
++++ b/tree/kgsl_sync.c
+@@ -11,6 +11,7 @@
+ 
+ #include "kgsl_device.h"
+ #include "kgsl_sync.h"
++#include "kgsl_timeline.h"
+ 
+ static void kgsl_sync_timeline_signal(struct kgsl_sync_timeline *timeline,
+ 	unsigned int timestamp);
+@@ -299,14 +300,6 @@ put_timeline:
+ 	kgsl_sync_timeline_put(ktimeline);
+ }
+ 
+-static void kgsl_sync_fence_value_str(struct dma_fence *fence,
+-					char *str, int size)
+-{
+-	struct kgsl_sync_fence *kfence = (struct kgsl_sync_fence *)fence;
+-
+-	snprintf(str, size, "%u", kfence->timestamp);
+-}
+-
+ static const char *kgsl_sync_fence_driver_name(struct dma_fence *fence)
+ {
+ 	return "kgsl-timeline";
+@@ -416,9 +409,6 @@ static const struct dma_fence_ops kgsl_sync_fence_ops = {
+ 	.signaled = kgsl_sync_fence_has_signaled,
+ 	.wait = dma_fence_default_wait,
+ 	.release = kgsl_sync_fence_release,
+-
+-	.fence_value_str = kgsl_sync_fence_value_str,
+-	.timeline_value_str = kgsl_sync_timeline_value_str,
+ };
+ 
+ static void kgsl_sync_fence_callback(struct dma_fence *fence,
+@@ -462,16 +452,13 @@ static void kgsl_get_fence_names(struct dma_fence *fence,
+ 		struct fence_info *fi = &info_ptr->fences[i];
+ 		int len;
+ 
+-		len =  scnprintf(fi->name, sizeof(fi->name), "%s %s",
+-			f->ops->get_driver_name(f),
+-			f->ops->get_timeline_name(f));
++		rcu_read_lock();
++		len = scnprintf(fi->name, sizeof(fi->name), "%s %s",
++			dma_fence_driver_name(f),
++			dma_fence_timeline_name(f));
++		rcu_read_unlock();
+ 
+-		if (f->ops->fence_value_str) {
+-			len += scnprintf(fi->name + len, sizeof(fi->name) - len,
+-				": ");
+-			f->ops->fence_value_str(f, fi->name + len,
+-				sizeof(fi->name) - len);
+-		}
++		/* tapas: dma_fence_ops has no fence_value_str since 6.16 */
+ 	}
+ }
+ 
+@@ -861,23 +848,11 @@ static const char *kgsl_syncsource_driver_name(struct dma_fence *fence)
+ 	return "kgsl-syncsource-timeline";
+ }
+ 
+-static void kgsl_syncsource_fence_value_str(struct dma_fence *fence,
+-						char *str, int size)
+-{
+-	/*
+-	 * Each fence is independent of the others on the same timeline.
+-	 * We use a different context for each of them.
+-	 */
+-	snprintf(str, size, "%llu", fence->context);
+-}
+-
+ static const struct dma_fence_ops kgsl_syncsource_fence_ops = {
+ 	.get_driver_name = kgsl_syncsource_driver_name,
+ 	.get_timeline_name = kgsl_syncsource_get_timeline_name,
+ 	.enable_signaling = kgsl_syncsource_enable_signaling,
+ 	.wait = dma_fence_default_wait,
+ 	.release = kgsl_syncsource_fence_release,
+-
+-	.fence_value_str = kgsl_syncsource_fence_value_str,
+ };
+ 
+diff --git a/tree/kgsl_timeline.c b/tree/kgsl_timeline.c
+index e07db25..6c4fe7a 100644
+--- a/tree/kgsl_timeline.c
++++ b/tree/kgsl_timeline.c
+@@ -192,8 +192,7 @@ static bool timeline_fence_signaled(struct dma_fence *fence)
+ {
+ 	struct kgsl_timeline_fence *f = to_timeline_fence(fence);
+ 
+-	return !__dma_fence_is_later(fence->seqno, f->timeline->value,
+-		fence->ops);
++	return !__dma_fence_is_later(fence, fence->seqno, f->timeline->value);
+ }
+ 
+ static bool timeline_fence_enable_signaling(struct dma_fence *fence)
+@@ -232,10 +231,15 @@ static const struct dma_fence_ops timeline_fence_ops = {
+ 	.signaled = timeline_fence_signaled,
+ 	.release = timeline_fence_release,
+ 	.enable_signaling = timeline_fence_enable_signaling,
+-	.timeline_value_str = timeline_get_value_str,
+-	.use_64bit_seqno = true,
+ };
+ 
++/* tapas: 6.18 has no dma_fence_ops.timeline_value_str; our own fences are recognised here */
++void kgsl_timeline_fence_value_str(struct dma_fence *fence, char *str, int size)
++{
++	if (rcu_access_pointer(fence->ops) == &timeline_fence_ops)
++		timeline_get_value_str(fence, str, size);
++}
++
+ static void kgsl_timeline_add_fence(struct kgsl_timeline *timeline,
+ 		struct kgsl_timeline_fence *fence)
+ {
+@@ -302,7 +306,7 @@ struct dma_fence *kgsl_timeline_fence_alloc(struct kgsl_timeline *timeline,
+ 		return ERR_PTR(-ENOENT);
+ 	}
+ 
+-	dma_fence_init(&fence->base, &timeline_fence_ops,
++	dma_fence_init64(&fence->base, &timeline_fence_ops,
+ 		&timeline->lock, timeline->context, seqno);
+ 
+ 	INIT_LIST_HEAD(&fence->node);
+diff --git a/tree/kgsl_timeline.h b/tree/kgsl_timeline.h
+index 55223ea..79e3525 100644
+--- a/tree/kgsl_timeline.h
++++ b/tree/kgsl_timeline.h
+@@ -112,4 +112,7 @@ static inline void kgsl_timeline_put(struct kgsl_timeline *timeline)
+ struct dma_fence *kgsl_timelines_to_fence_array(struct kgsl_device *device,
+ 		u64 timelines, u32 count, u64 usize, bool any);
+ 
++/* tapas: stands in for the &dma_fence_ops.timeline_value_str callback 6.18 removed */
++void kgsl_timeline_fence_value_str(struct dma_fence *fence, char *str, int size);
++
+ #endif
+diff --git a/tree/kgsl_trace.h b/tree/kgsl_trace.h
+index f3cc780..9570e7b 100644
+--- a/tree/kgsl_trace.h
++++ b/tree/kgsl_trace.h
+@@ -69,7 +69,7 @@ TRACE_EVENT(kgsl_issueibcmds,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->drawctxt_id = drawctxt_id;
+ 		__entry->numibs = numibs;
+ 		__entry->timestamp = timestamp;
+@@ -111,7 +111,7 @@ TRACE_EVENT(kgsl_readtimestamp,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->context_id = context_id;
+ 		__entry->type = type;
+ 		__entry->timestamp = timestamp;
+@@ -148,7 +148,7 @@ TRACE_EVENT(kgsl_waittimestamp_entry,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->context_id = context_id;
+ 		__entry->curr_ts = curr_ts;
+ 		__entry->wait_ts = wait_ts;
+@@ -182,7 +182,7 @@ TRACE_EVENT(kgsl_waittimestamp_exit,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->curr_ts = curr_ts;
+ 		__entry->result = result;
+ 	),
+@@ -206,7 +206,7 @@ DECLARE_EVENT_CLASS(kgsl_pwr_template,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->on = on;
+ 	),
+ 
+@@ -246,7 +246,7 @@ TRACE_EVENT(kgsl_clk,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->on = on;
+ 		__entry->freq = freq;
+ 	),
+@@ -302,7 +302,7 @@ TRACE_EVENT(kgsl_pwrlevel,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->pwrlevel = pwrlevel;
+ 		__entry->freq = freq;
+ 		__entry->prev_pwrlevel = prev_pwrlevel;
+@@ -353,7 +353,7 @@ TRACE_EVENT(kgsl_buslevel,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->pwrlevel = pwrlevel;
+ 		__entry->bus = bus;
+ 	),
+@@ -379,7 +379,7 @@ TRACE_EVENT(kgsl_gpubusy,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->busy = busy;
+ 		__entry->elapsed = elapsed;
+ 	),
+@@ -408,7 +408,7 @@ TRACE_EVENT(kgsl_pwrstats,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->total_time = time;
+ 		__entry->busy_time = pstats->busy_time;
+ 		__entry->ram_time = pstats->ram_time;
+@@ -434,7 +434,7 @@ DECLARE_EVENT_CLASS(kgsl_pwrstate_template,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->state = state;
+ 	),
+ 
+@@ -753,7 +753,7 @@ DECLARE_EVENT_CLASS(kgsl_mem_timestamp_template,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->gpuaddr = mem_entry->memdesc.gpuaddr;
+ 		__entry->size = mem_entry->memdesc.size;
+ 		kgsl_get_memory_usage(__entry->usage, sizeof(__entry->usage),
+@@ -807,7 +807,7 @@ TRACE_EVENT(kgsl_context_create,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->id = context->id;
+ 		__entry->flags = flags & ~(KGSL_CONTEXT_PRIORITY_MASK |
+ 						KGSL_CONTEXT_TYPE_MASK);
+@@ -841,7 +841,7 @@ TRACE_EVENT(kgsl_context_detach,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->id = context->id;
+ 	),
+ 
+@@ -863,7 +863,7 @@ TRACE_EVENT(kgsl_context_destroy,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->id = context->id;
+ 	),
+ 
+@@ -888,7 +888,7 @@ TRACE_EVENT(kgsl_user_pwrlevel_constraint,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->id = id;
+ 		__entry->type = type;
+ 		__entry->sub_type = sub_type;
+@@ -919,7 +919,7 @@ TRACE_EVENT(kgsl_constraint,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->type = type;
+ 		__entry->value = value;
+ 		__entry->on = on;
+@@ -950,11 +950,11 @@ TRACE_EVENT(kgsl_mmu_pagefault,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->page = page;
+ 		__entry->pt = pt;
+-		__assign_str(name, name);
+-		__assign_str(op, op);
++		__assign_str(name);
++		__assign_str(op);
+ 	),
+ 
+ 	TP_printk(
+@@ -977,7 +977,7 @@ TRACE_EVENT(kgsl_regwrite,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, "kgsl-3d0");
++		__assign_str(device_name);
+ 		__entry->offset = offset;
+ 		__entry->value = value;
+ 	),
+@@ -1046,7 +1046,7 @@ TRACE_EVENT(kgsl_active_count,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(device_name, device->name);
++		__assign_str(device_name);
+ 		__entry->count = atomic_read(&device->active_cnt);
+ 		__entry->ip = ip;
+ 	),
+@@ -1114,7 +1114,7 @@ DECLARE_EVENT_CLASS(syncpoint_fence_template,
+ 	),
+ 	TP_fast_assign(
+ 		__entry->syncobj_context_id = syncobj->base.context->id;
+-		__assign_str(fence_name, name);
++		__assign_str(fence_name);
+ 	),
+ 	TP_printk("ctx=%u fence=%s",
+ 		__entry->syncobj_context_id, __get_str(fence_name))
+@@ -1137,7 +1137,7 @@ TRACE_EVENT(kgsl_msg,
+ 		__string(msg, msg)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(msg, msg);
++		__assign_str(msg);
+ 	),
+ 	TP_printk(
+ 		"%s", __get_str(msg)
+diff --git a/tree/kgsl_util.c b/tree/kgsl_util.c
+index 0619f21..db5c1c3 100644
+--- a/tree/kgsl_util.c
++++ b/tree/kgsl_util.c
+@@ -17,6 +17,10 @@
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/mdt_loader.h>
+ #include <linux/string.h>
++#ifdef CONFIG_ARCH_KHAJE
++#undef CONFIG_QCOM_VA_MINIDUMP
++#undef CONFIG_QCOM_VA_MINIDUMP_MODULE
++#endif
+ #include <soc/qcom/minidump.h>
+ 
+ #include "adreno.h"
+diff --git a/tree/oplus_sync_fence/src/oplus_sync_file.c b/tree/oplus_sync_fence/src/oplus_sync_file.c
+index a7790ec..4c2f888 100755
+--- a/tree/oplus_sync_fence/src/oplus_sync_file.c
++++ b/tree/oplus_sync_fence/src/oplus_sync_file.c
+@@ -1,517 +1,515 @@
+-// SPDX-License-Identifier: GPL-2.0-only
+-/*
+- * Sync File validation framework
+- *
+- * Copyright (C) 2012 Google, Inc.
+- */
+-
+-/*
+- * Modified by Oplus
+- * Copyright (C) 2023 Oplus. All rights reserved.
+- */
+-#include <linux/cdev.h>
+-#include <linux/device.h>
+-#include <linux/device/class.h>
+-#include <linux/fs.h>
+-#include <linux/module.h>
+-#include <linux/uaccess.h>
+-
+-#include <linux/file.h>
+-#include <linux/slab.h>
+-#include <linux/sync_file.h>
+-
+-#define CREATE_TRACE_POINTS
+-#include "drivers/dma-buf/sync_trace.h"
+-
+-#define DEVICE_COUNT 1
+-#define DEVICE_NAME "oplus_sync"
+-static int major = 0;
+-static struct cdev sync_cdev = {0};
+-static struct class *sync_class = NULL;
+-static struct device *sync_device = NULL;
+-
+-/*
+- * SW SYNC validation framework
+- *
+- * A sync object driver that uses a 32bit counter to coordinate
+- * synchronization.  Useful when there is no hardware primitive backing
+- * the synchronization.
+- *
+- * To start the framework just open:
+- *
+- * /dev/oplus_sync
+- *
+- * That will create a sync timeline, all fences created under this timeline
+- * file descriptor will belong to the this timeline.
+- *
+- * The 'oplus_sync' file can be opened many times as to create different
+- * timelines.
+- *
+- * Fences can be created with SW_SYNC_IOC_CREATE_FENCE ioctl with struct
+- * sw_sync_create_fence_data as parameter.
+- *
+- * To increment the timeline counter, SW_SYNC_IOC_INC ioctl should be used
+- * with the increment as u32. This will update the last signaled value
+- * from the timeline and signal any fence that has a seqno smaller or equal
+- * to it.
+- *
+- * struct sw_sync_create_fence_data
+- * @value:	the seqno to initialise the fence with
+- * @name:	the name of the new sync point
+- * @fence:	return the fd of the new sync_file with the created fence
+- */
+-
+-struct sw_sync_create_fence_data {
+-	__u32 value;
+-	char name[32];
+-	__s32 fence; /* fd of new fence */
+-};
+-
+-#define SW_SYNC_IOC_MAGIC 'W'
+-
+-#define SW_SYNC_IOC_CREATE_FENCE                                               \
+-	_IOWR(SW_SYNC_IOC_MAGIC, 0, struct sw_sync_create_fence_data)
+-
+-#define SW_SYNC_IOC_INC _IOW(SW_SYNC_IOC_MAGIC, 1, __u32)
+-
+-static const struct dma_fence_ops timeline_fence_ops;
+-
+-static inline struct sync_pt *dma_fence_to_sync_pt(struct dma_fence *fence)
+-{
+-	if (fence->ops != &timeline_fence_ops)
+-		return NULL;
+-	return container_of(fence, struct sync_pt, base);
+-}
+-
+-/**
+- * sync_timeline_create() - creates a sync object
+- * @name:	sync_timeline name
+- *
+- * Creates a new sync_timeline. Returns the sync_timeline object or NULL in
+- * case of error.
+- */
+-static struct sync_timeline *sync_timeline_create(const char *name)
+-{
+-	struct sync_timeline *obj;
+-
+-	obj = kzalloc(sizeof(*obj), GFP_KERNEL);
+-	if (!obj)
+-		return NULL;
+-
+-	kref_init(&obj->kref);
+-	obj->context = dma_fence_context_alloc(1);
+-	strlcpy(obj->name, name, sizeof(obj->name));
+-
+-	obj->pt_tree = RB_ROOT;
+-	INIT_LIST_HEAD(&obj->pt_list);
+-	spin_lock_init(&obj->lock);
+-
+-	/* sync_timeline_debug_add(obj);*/
+-	return obj;
+-}
+-
+-static void sync_timeline_free(struct kref *kref)
+-{
+-	struct sync_timeline *obj =
+-		container_of(kref, struct sync_timeline, kref);
+-
+-	/*sync_timeline_debug_remove(obj);*/
+-
+-	kfree(obj);
+-}
+-
+-static void sync_timeline_get(struct sync_timeline *obj)
+-{
+-	kref_get(&obj->kref);
+-}
+-
+-static void sync_timeline_put(struct sync_timeline *obj)
+-{
+-	kref_put(&obj->kref, sync_timeline_free);
+-}
+-
+-static const char *timeline_fence_get_driver_name(struct dma_fence *fence)
+-{
+-	return "oplus_sync";
+-}
+-
+-static const char *timeline_fence_get_timeline_name(struct dma_fence *fence)
+-{
+-	struct sync_timeline *parent = dma_fence_parent(fence);
+-
+-	return parent->name;
+-}
+-
+-static void timeline_fence_release(struct dma_fence *fence)
+-{
+-	struct sync_pt *pt = dma_fence_to_sync_pt(fence);
+-	struct sync_timeline *parent = dma_fence_parent(fence);
+-	unsigned long flags;
+-
+-	spin_lock_irqsave(fence->lock, flags);
+-	if (!list_empty(&pt->link)) {
+-		list_del(&pt->link);
+-		rb_erase(&pt->node, &parent->pt_tree);
+-	}
+-	spin_unlock_irqrestore(fence->lock, flags);
+-
+-	sync_timeline_put(parent);
+-	dma_fence_free(fence);
+-}
+-
+-static bool timeline_fence_signaled(struct dma_fence *fence)
+-{
+-	struct sync_timeline *parent = dma_fence_parent(fence);
+-
+-	return !__dma_fence_is_later(fence->seqno, parent->value, fence->ops);
+-}
+-
+-static bool timeline_fence_enable_signaling(struct dma_fence *fence)
+-{
+-	return true;
+-}
+-
+-static void timeline_fence_value_str(struct dma_fence *fence, char *str,
+-				     int size)
+-{
+-	snprintf(str, size, "%lld", fence->seqno);
+-}
+-
+-static void timeline_fence_timeline_value_str(struct dma_fence *fence,
+-					      char *str, int size)
+-{
+-	struct sync_timeline *parent = dma_fence_parent(fence);
+-
+-	snprintf(str, size, "%d", parent->value);
+-}
+-
+-static const struct dma_fence_ops timeline_fence_ops = {
+-	.get_driver_name = timeline_fence_get_driver_name,
+-	.get_timeline_name = timeline_fence_get_timeline_name,
+-	.enable_signaling = timeline_fence_enable_signaling,
+-	.signaled = timeline_fence_signaled,
+-	.release = timeline_fence_release,
+-	.fence_value_str = timeline_fence_value_str,
+-	.timeline_value_str = timeline_fence_timeline_value_str,
+-};
+-
+-/**
+- * sync_timeline_signal() - signal a status change on a sync_timeline
+- * @obj:	sync_timeline to signal
+- * @inc:	num to increment on timeline->value
+- *
+- * A sync implementation should call this any time one of it's fences
+- * has signaled or has an error condition.
+- */
+-static void sync_timeline_signal(struct sync_timeline *obj, unsigned int inc)
+-{
+-	struct sync_pt *pt, *next;
+-
+-	trace_sync_timeline(obj);
+-
+-	spin_lock_irq(&obj->lock);
+-
+-	obj->value += inc;
+-
+-	list_for_each_entry_safe(pt, next, &obj->pt_list, link) {
+-		if (!timeline_fence_signaled(&pt->base))
+-			break;
+-
+-		list_del_init(&pt->link);
+-		rb_erase(&pt->node, &obj->pt_tree);
+-
+-		/*
+-		 * A signal callback may release the last reference to this
+-		 * fence, causing it to be freed. That operation has to be
+-		 * last to avoid a use after free inside this loop, and must
+-		 * be after we remove the fence from the timeline in order to
+-		 * prevent deadlocking on timeline->lock inside
+-		 * timeline_fence_release().
+-		 */
+-		dma_fence_signal_locked(&pt->base);
+-	}
+-
+-	spin_unlock_irq(&obj->lock);
+-}
+-
+-/**
+- * sync_pt_create() - creates a sync pt
+- * @obj:	parent sync_timeline
+- * @value:	value of the fence
+- *
+- * Creates a new sync_pt (fence) as a child of @parent.  @size bytes will be
+- * allocated allowing for implementation specific data to be kept after
+- * the generic sync_timeline struct. Returns the sync_pt object or
+- * NULL in case of error.
+- */
+-static struct sync_pt *sync_pt_create(struct sync_timeline *obj,
+-				      unsigned int value)
+-{
+-	struct sync_pt *pt;
+-
+-	pt = kzalloc(sizeof(*pt), GFP_KERNEL);
+-	if (!pt)
+-		return NULL;
+-
+-	sync_timeline_get(obj);
+-	dma_fence_init(&pt->base, &timeline_fence_ops, &obj->lock, obj->context,
+-		       value);
+-	INIT_LIST_HEAD(&pt->link);
+-
+-	spin_lock_irq(&obj->lock);
+-	if (!dma_fence_is_signaled_locked(&pt->base)) {
+-		struct rb_node **p = &obj->pt_tree.rb_node;
+-		struct rb_node *parent = NULL;
+-
+-		while (*p) {
+-			struct sync_pt *other;
+-			int cmp;
+-
+-			parent = *p;
+-			other = rb_entry(parent, typeof(*pt), node);
+-			cmp = value - other->base.seqno;
+-			if (cmp > 0) {
+-				p = &parent->rb_right;
+-			} else if (cmp < 0) {
+-				p = &parent->rb_left;
+-			} else {
+-				if (dma_fence_get_rcu(&other->base)) {
+-					sync_timeline_put(obj);
+-					kfree(pt);
+-					pt = other;
+-					goto unlock;
+-				}
+-				p = &parent->rb_left;
+-			}
+-		}
+-		rb_link_node(&pt->node, parent, p);
+-		rb_insert_color(&pt->node, &obj->pt_tree);
+-
+-		parent = rb_next(&pt->node);
+-		list_add_tail(
+-			&pt->link,
+-			parent ? &rb_entry(parent, typeof(*pt), node)->link
+-			       : &obj->pt_list);
+-	}
+-unlock:
+-	spin_unlock_irq(&obj->lock);
+-
+-	return pt;
+-}
+-
+-/*
+- * *WARNING*
+- *
+- * improper use of this can result in deadlocking kernel drivers from userspace.
+- */
+-
+-/* opening sw_sync create a new sync obj */
+-static int sw_sync_debugfs_open(struct inode *inode, struct file *file)
+-{
+-	struct sync_timeline *obj;
+-	char task_comm[TASK_COMM_LEN];
+-
+-	get_task_comm(task_comm, current);
+-
+-	obj = sync_timeline_create(task_comm);
+-	if (!obj)
+-		return -ENOMEM;
+-
+-	file->private_data = obj;
+-
+-	return 0;
+-}
+-
+-static int sw_sync_debugfs_release(struct inode *inode, struct file *file)
+-{
+-	struct sync_timeline *obj = file->private_data;
+-	struct sync_pt *pt, *next;
+-
+-	spin_lock_irq(&obj->lock);
+-
+-	list_for_each_entry_safe(pt, next, &obj->pt_list, link) {
+-		dma_fence_set_error(&pt->base, -ENOENT);
+-		dma_fence_signal_locked(&pt->base);
+-	}
+-
+-	spin_unlock_irq(&obj->lock);
+-
+-	sync_timeline_put(obj);
+-	return 0;
+-}
+-
+-static long sw_sync_ioctl_create_fence(struct sync_timeline *obj,
+-				       unsigned long arg)
+-{
+-	int fd = get_unused_fd_flags(O_CLOEXEC);
+-	int err;
+-	struct sync_pt *pt;
+-	struct sync_file *sync_file;
+-	struct sw_sync_create_fence_data data;
+-
+-	if (fd < 0)
+-		return fd;
+-
+-	if (copy_from_user(&data, (void __user *)arg, sizeof(data))) {
+-		err = -EFAULT;
+-		goto err;
+-	}
+-
+-	pt = sync_pt_create(obj, data.value);
+-	if (!pt) {
+-		err = -ENOMEM;
+-		goto err;
+-	}
+-
+-	sync_file = sync_file_create(&pt->base);
+-	dma_fence_put(&pt->base);
+-	if (!sync_file) {
+-		err = -ENOMEM;
+-		goto err;
+-	}
+-
+-	data.fence = fd;
+-	if (copy_to_user((void __user *)arg, &data, sizeof(data))) {
+-		fput(sync_file->file);
+-		err = -EFAULT;
+-		goto err;
+-	}
+-
+-	fd_install(fd, sync_file->file);
+-
+-	return 0;
+-
+-err:
+-	put_unused_fd(fd);
+-	return err;
+-}
+-
+-static long sw_sync_ioctl_inc(struct sync_timeline *obj, unsigned long arg)
+-{
+-	u32 value;
+-
+-	if (copy_from_user(&value, (void __user *)arg, sizeof(value)))
+-		return -EFAULT;
+-
+-	while (value > INT_MAX) {
+-		sync_timeline_signal(obj, INT_MAX);
+-		value -= INT_MAX;
+-	}
+-
+-	sync_timeline_signal(obj, value);
+-
+-	return 0;
+-}
+-
+-static long sw_sync_ioctl(struct file *file, unsigned int cmd,
+-			  unsigned long arg)
+-{
+-	struct sync_timeline *obj = file->private_data;
+-
+-	switch (cmd) {
+-	case SW_SYNC_IOC_CREATE_FENCE:
+-		return sw_sync_ioctl_create_fence(obj, arg);
+-
+-	case SW_SYNC_IOC_INC:
+-		return sw_sync_ioctl_inc(obj, arg);
+-
+-	default:
+-		return -ENOTTY;
+-	}
+-}
+-
+-const struct file_operations sw_sync_debugfs_fops = {
+-	.open = sw_sync_debugfs_open,
+-	.release = sw_sync_debugfs_release,
+-	.unlocked_ioctl = sw_sync_ioctl,
+-	.compat_ioctl = compat_ptr_ioctl,
+-};
+-
+-static struct device_attribute sync_attr = {
+-	.attr =
+-		{
+-			.name = DEVICE_NAME,
+-			.mode = S_IRUGO | S_IWUGO, /*0666*/
+-		},
+-	.show = NULL,
+-	.store = NULL,
+-};
+-
+-static struct attribute *sync_attrs[] = {
+-	&sync_attr.attr, NULL,
+-};
+-
+-static const struct attribute_group sync_group = {
+-	.attrs = sync_attrs,
+-};
+-
+-static const struct attribute_group *sync_groups[] = {
+-	&sync_group, NULL,
+-};
+-
+-static __init int sync_fence_init(void)
+-{
+-	int ret;
+-	dev_t devno;
+-
+-	ret = alloc_chrdev_region(&devno, 0, DEVICE_COUNT, DEVICE_NAME);
+-	if (ret < 0) {
+-		printk(KERN_ERR "alloc_chrdev_region failed\n");
+-		return ret;
+-	}
+-
+-	major = MAJOR(devno);
+-
+-	cdev_init(&sync_cdev, &sw_sync_debugfs_fops);
+-	sync_cdev.owner = THIS_MODULE;
+-
+-	ret = cdev_add(&sync_cdev, devno, DEVICE_COUNT);
+-	if (ret < 0) {
+-		printk(KERN_ERR "cdev_add failed\n");
+-		goto err1;
+-	}
+-
+-	sync_class = class_create(THIS_MODULE, DEVICE_NAME);
+-	if (IS_ERR(sync_class)) {
+-		printk(KERN_ERR "class_create failed\n");
+-		ret = PTR_ERR(sync_class);
+-		goto err2;
+-	}
+-	sync_device = device_create_with_groups(sync_class, NULL, devno, NULL,
+-						sync_groups, DEVICE_NAME);
+-	if (IS_ERR(sync_device)) {
+-		printk(KERN_ERR "device_create failed\n");
+-		ret = PTR_ERR(sync_device);
+-		goto err3;
+-	}
+-
+-	return 0;
+-
+-err3:
+-	class_destroy(sync_class);
+-err2:
+-	cdev_del(&sync_cdev);
+-err1:
+-	unregister_chrdev_region(devno, DEVICE_COUNT);
+-	return ret;
+-}
+-
+-static void __exit sync_fence_exit(void)
+-{
+-	dev_t devno;
+-
+-	devno = MKDEV(major, 0);
+-
+-	device_destroy(sync_class, devno);
+-
+-	class_destroy(sync_class);
+-
+-	cdev_del(&sync_cdev);
+-
+-	unregister_chrdev_region(devno, DEVICE_COUNT);
+-}
+-
+-late_initcall(sync_fence_init);
+-module_exit(sync_fence_exit);
+-MODULE_LICENSE("GPL");
+-
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Sync File validation framework
++ *
++ * Copyright (C) 2012 Google, Inc.
++ */
++
++/*
++ * Modified by Oplus
++ * Copyright (C) 2023 Oplus. All rights reserved.
++ */
++#include <linux/cdev.h>
++#include <linux/device.h>
++#include <linux/device/class.h>
++#include <linux/fs.h>
++#include <linux/module.h>
++#include <linux/uaccess.h>
++
++#include <linux/file.h>
++#include <linux/slab.h>
++#include <linux/sync_file.h>
++
++#define CREATE_TRACE_POINTS
++#include "drivers/dma-buf/sync_trace.h"
++
++#define DEVICE_COUNT 1
++#define DEVICE_NAME "oplus_sync"
++static int major = 0;
++static struct cdev sync_cdev = {0};
++static struct class *sync_class = NULL;
++static struct device *sync_device = NULL;
++
++/*
++ * SW SYNC validation framework
++ *
++ * A sync object driver that uses a 32bit counter to coordinate
++ * synchronization.  Useful when there is no hardware primitive backing
++ * the synchronization.
++ *
++ * To start the framework just open:
++ *
++ * /dev/oplus_sync
++ *
++ * That will create a sync timeline, all fences created under this timeline
++ * file descriptor will belong to the this timeline.
++ *
++ * The 'oplus_sync' file can be opened many times as to create different
++ * timelines.
++ *
++ * Fences can be created with SW_SYNC_IOC_CREATE_FENCE ioctl with struct
++ * sw_sync_create_fence_data as parameter.
++ *
++ * To increment the timeline counter, SW_SYNC_IOC_INC ioctl should be used
++ * with the increment as u32. This will update the last signaled value
++ * from the timeline and signal any fence that has a seqno smaller or equal
++ * to it.
++ *
++ * struct sw_sync_create_fence_data
++ * @value:	the seqno to initialise the fence with
++ * @name:	the name of the new sync point
++ * @fence:	return the fd of the new sync_file with the created fence
++ */
++
++struct sw_sync_create_fence_data {
++	__u32 value;
++	char name[32];
++	__s32 fence; /* fd of new fence */
++};
++
++#define SW_SYNC_IOC_MAGIC 'W'
++
++#define SW_SYNC_IOC_CREATE_FENCE                                               \
++	_IOWR(SW_SYNC_IOC_MAGIC, 0, struct sw_sync_create_fence_data)
++
++#define SW_SYNC_IOC_INC _IOW(SW_SYNC_IOC_MAGIC, 1, __u32)
++
++static const struct dma_fence_ops timeline_fence_ops;
++
++static inline struct sync_pt *dma_fence_to_sync_pt(struct dma_fence *fence)
++{
++	if (fence->ops != &timeline_fence_ops)
++		return NULL;
++	return container_of(fence, struct sync_pt, base);
++}
++
++/**
++ * sync_timeline_create() - creates a sync object
++ * @name:	sync_timeline name
++ *
++ * Creates a new sync_timeline. Returns the sync_timeline object or NULL in
++ * case of error.
++ */
++static struct sync_timeline *sync_timeline_create(const char *name)
++{
++	struct sync_timeline *obj;
++
++	obj = kzalloc(sizeof(*obj), GFP_KERNEL);
++	if (!obj)
++		return NULL;
++
++	kref_init(&obj->kref);
++	obj->context = dma_fence_context_alloc(1);
++	strscpy(obj->name, name, sizeof(obj->name));
++
++	obj->pt_tree = RB_ROOT;
++	INIT_LIST_HEAD(&obj->pt_list);
++	spin_lock_init(&obj->lock);
++
++	/* sync_timeline_debug_add(obj);*/
++	return obj;
++}
++
++static void sync_timeline_free(struct kref *kref)
++{
++	struct sync_timeline *obj =
++		container_of(kref, struct sync_timeline, kref);
++
++	/*sync_timeline_debug_remove(obj);*/
++
++	kfree(obj);
++}
++
++static void sync_timeline_get(struct sync_timeline *obj)
++{
++	kref_get(&obj->kref);
++}
++
++static void sync_timeline_put(struct sync_timeline *obj)
++{
++	kref_put(&obj->kref, sync_timeline_free);
++}
++
++static const char *timeline_fence_get_driver_name(struct dma_fence *fence)
++{
++	return "oplus_sync";
++}
++
++static const char *timeline_fence_get_timeline_name(struct dma_fence *fence)
++{
++	struct sync_timeline *parent = dma_fence_parent(fence);
++
++	return parent->name;
++}
++
++static void timeline_fence_release(struct dma_fence *fence)
++{
++	struct sync_pt *pt = dma_fence_to_sync_pt(fence);
++	struct sync_timeline *parent = dma_fence_parent(fence);
++	unsigned long flags;
++
++	spin_lock_irqsave(fence->lock, flags);
++	if (!list_empty(&pt->link)) {
++		list_del(&pt->link);
++		rb_erase(&pt->node, &parent->pt_tree);
++	}
++	spin_unlock_irqrestore(fence->lock, flags);
++
++	sync_timeline_put(parent);
++	dma_fence_free(fence);
++}
++
++static bool timeline_fence_signaled(struct dma_fence *fence)
++{
++	struct sync_timeline *parent = dma_fence_parent(fence);
++
++	return !__dma_fence_is_later(fence->seqno, parent->value, fence->ops);
++}
++
++static bool timeline_fence_enable_signaling(struct dma_fence *fence)
++{
++	return true;
++}
++
++static void timeline_fence_value_str(struct dma_fence *fence, char *str,
++				     int size)
++{
++	snprintf(str, size, "%lld", fence->seqno);
++}
++
++static void timeline_fence_timeline_value_str(struct dma_fence *fence,
++					      char *str, int size)
++{
++	struct sync_timeline *parent = dma_fence_parent(fence);
++
++	snprintf(str, size, "%d", parent->value);
++}
++
++static const struct dma_fence_ops timeline_fence_ops = {
++	.get_driver_name = timeline_fence_get_driver_name,
++	.get_timeline_name = timeline_fence_get_timeline_name,
++	.enable_signaling = timeline_fence_enable_signaling,
++	.signaled = timeline_fence_signaled,
++	.release = timeline_fence_release,
++};
++
++/**
++ * sync_timeline_signal() - signal a status change on a sync_timeline
++ * @obj:	sync_timeline to signal
++ * @inc:	num to increment on timeline->value
++ *
++ * A sync implementation should call this any time one of it's fences
++ * has signaled or has an error condition.
++ */
++static void sync_timeline_signal(struct sync_timeline *obj, unsigned int inc)
++{
++	struct sync_pt *pt, *next;
++
++	trace_sync_timeline(obj);
++
++	spin_lock_irq(&obj->lock);
++
++	obj->value += inc;
++
++	list_for_each_entry_safe(pt, next, &obj->pt_list, link) {
++		if (!timeline_fence_signaled(&pt->base))
++			break;
++
++		list_del_init(&pt->link);
++		rb_erase(&pt->node, &obj->pt_tree);
++
++		/*
++		 * A signal callback may release the last reference to this
++		 * fence, causing it to be freed. That operation has to be
++		 * last to avoid a use after free inside this loop, and must
++		 * be after we remove the fence from the timeline in order to
++		 * prevent deadlocking on timeline->lock inside
++		 * timeline_fence_release().
++		 */
++		dma_fence_signal_locked(&pt->base);
++	}
++
++	spin_unlock_irq(&obj->lock);
++}
++
++/**
++ * sync_pt_create() - creates a sync pt
++ * @obj:	parent sync_timeline
++ * @value:	value of the fence
++ *
++ * Creates a new sync_pt (fence) as a child of @parent.  @size bytes will be
++ * allocated allowing for implementation specific data to be kept after
++ * the generic sync_timeline struct. Returns the sync_pt object or
++ * NULL in case of error.
++ */
++static struct sync_pt *sync_pt_create(struct sync_timeline *obj,
++				      unsigned int value)
++{
++	struct sync_pt *pt;
++
++	pt = kzalloc(sizeof(*pt), GFP_KERNEL);
++	if (!pt)
++		return NULL;
++
++	sync_timeline_get(obj);
++	dma_fence_init(&pt->base, &timeline_fence_ops, &obj->lock, obj->context,
++		       value);
++	INIT_LIST_HEAD(&pt->link);
++
++	spin_lock_irq(&obj->lock);
++	if (!dma_fence_is_signaled_locked(&pt->base)) {
++		struct rb_node **p = &obj->pt_tree.rb_node;
++		struct rb_node *parent = NULL;
++
++		while (*p) {
++			struct sync_pt *other;
++			int cmp;
++
++			parent = *p;
++			other = rb_entry(parent, typeof(*pt), node);
++			cmp = value - other->base.seqno;
++			if (cmp > 0) {
++				p = &parent->rb_right;
++			} else if (cmp < 0) {
++				p = &parent->rb_left;
++			} else {
++				if (dma_fence_get_rcu(&other->base)) {
++					sync_timeline_put(obj);
++					kfree(pt);
++					pt = other;
++					goto unlock;
++				}
++				p = &parent->rb_left;
++			}
++		}
++		rb_link_node(&pt->node, parent, p);
++		rb_insert_color(&pt->node, &obj->pt_tree);
++
++		parent = rb_next(&pt->node);
++		list_add_tail(
++			&pt->link,
++			parent ? &rb_entry(parent, typeof(*pt), node)->link
++			       : &obj->pt_list);
++	}
++unlock:
++	spin_unlock_irq(&obj->lock);
++
++	return pt;
++}
++
++/*
++ * *WARNING*
++ *
++ * improper use of this can result in deadlocking kernel drivers from userspace.
++ */
++
++/* opening sw_sync create a new sync obj */
++static int sw_sync_debugfs_open(struct inode *inode, struct file *file)
++{
++	struct sync_timeline *obj;
++	char task_comm[TASK_COMM_LEN];
++
++	get_task_comm(task_comm, current);
++
++	obj = sync_timeline_create(task_comm);
++	if (!obj)
++		return -ENOMEM;
++
++	file->private_data = obj;
++
++	return 0;
++}
++
++static int sw_sync_debugfs_release(struct inode *inode, struct file *file)
++{
++	struct sync_timeline *obj = file->private_data;
++	struct sync_pt *pt, *next;
++
++	spin_lock_irq(&obj->lock);
++
++	list_for_each_entry_safe(pt, next, &obj->pt_list, link) {
++		dma_fence_set_error(&pt->base, -ENOENT);
++		dma_fence_signal_locked(&pt->base);
++	}
++
++	spin_unlock_irq(&obj->lock);
++
++	sync_timeline_put(obj);
++	return 0;
++}
++
++static long sw_sync_ioctl_create_fence(struct sync_timeline *obj,
++				       unsigned long arg)
++{
++	int fd = get_unused_fd_flags(O_CLOEXEC);
++	int err;
++	struct sync_pt *pt;
++	struct sync_file *sync_file;
++	struct sw_sync_create_fence_data data;
++
++	if (fd < 0)
++		return fd;
++
++	if (copy_from_user(&data, (void __user *)arg, sizeof(data))) {
++		err = -EFAULT;
++		goto err;
++	}
++
++	pt = sync_pt_create(obj, data.value);
++	if (!pt) {
++		err = -ENOMEM;
++		goto err;
++	}
++
++	sync_file = sync_file_create(&pt->base);
++	dma_fence_put(&pt->base);
++	if (!sync_file) {
++		err = -ENOMEM;
++		goto err;
++	}
++
++	data.fence = fd;
++	if (copy_to_user((void __user *)arg, &data, sizeof(data))) {
++		fput(sync_file->file);
++		err = -EFAULT;
++		goto err;
++	}
++
++	fd_install(fd, sync_file->file);
++
++	return 0;
++
++err:
++	put_unused_fd(fd);
++	return err;
++}
++
++static long sw_sync_ioctl_inc(struct sync_timeline *obj, unsigned long arg)
++{
++	u32 value;
++
++	if (copy_from_user(&value, (void __user *)arg, sizeof(value)))
++		return -EFAULT;
++
++	while (value > INT_MAX) {
++		sync_timeline_signal(obj, INT_MAX);
++		value -= INT_MAX;
++	}
++
++	sync_timeline_signal(obj, value);
++
++	return 0;
++}
++
++static long sw_sync_ioctl(struct file *file, unsigned int cmd,
++			  unsigned long arg)
++{
++	struct sync_timeline *obj = file->private_data;
++
++	switch (cmd) {
++	case SW_SYNC_IOC_CREATE_FENCE:
++		return sw_sync_ioctl_create_fence(obj, arg);
++
++	case SW_SYNC_IOC_INC:
++		return sw_sync_ioctl_inc(obj, arg);
++
++	default:
++		return -ENOTTY;
++	}
++}
++
++const struct file_operations sw_sync_debugfs_fops = {
++	.open = sw_sync_debugfs_open,
++	.release = sw_sync_debugfs_release,
++	.unlocked_ioctl = sw_sync_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++};
++
++static struct device_attribute sync_attr = {
++	.attr =
++		{
++			.name = DEVICE_NAME,
++			.mode = S_IRUGO | S_IWUGO, /*0666*/
++		},
++	.show = NULL,
++	.store = NULL,
++};
++
++static struct attribute *sync_attrs[] = {
++	&sync_attr.attr, NULL,
++};
++
++static const struct attribute_group sync_group = {
++	.attrs = sync_attrs,
++};
++
++static const struct attribute_group *sync_groups[] = {
++	&sync_group, NULL,
++};
++
++static __init int sync_fence_init(void)
++{
++	int ret;
++	dev_t devno;
++
++	ret = alloc_chrdev_region(&devno, 0, DEVICE_COUNT, DEVICE_NAME);
++	if (ret < 0) {
++		printk(KERN_ERR "alloc_chrdev_region failed\n");
++		return ret;
++	}
++
++	major = MAJOR(devno);
++
++	cdev_init(&sync_cdev, &sw_sync_debugfs_fops);
++	sync_cdev.owner = THIS_MODULE;
++
++	ret = cdev_add(&sync_cdev, devno, DEVICE_COUNT);
++	if (ret < 0) {
++		printk(KERN_ERR "cdev_add failed\n");
++		goto err1;
++	}
++
++	sync_class = class_create(DEVICE_NAME);
++	if (IS_ERR(sync_class)) {
++		printk(KERN_ERR "class_create failed\n");
++		ret = PTR_ERR(sync_class);
++		goto err2;
++	}
++	sync_device = device_create_with_groups(sync_class, NULL, devno, NULL,
++						sync_groups, DEVICE_NAME);
++	if (IS_ERR(sync_device)) {
++		printk(KERN_ERR "device_create failed\n");
++		ret = PTR_ERR(sync_device);
++		goto err3;
++	}
++
++	return 0;
++
++err3:
++	class_destroy(sync_class);
++err2:
++	cdev_del(&sync_cdev);
++err1:
++	unregister_chrdev_region(devno, DEVICE_COUNT);
++	return ret;
++}
++
++static void __exit sync_fence_exit(void)
++{
++	dev_t devno;
++
++	devno = MKDEV(major, 0);
++
++	device_destroy(sync_class, devno);
++
++	class_destroy(sync_class);
++
++	cdev_del(&sync_cdev);
++
++	unregister_chrdev_region(devno, DEVICE_COUNT);
++}
++
++late_initcall(sync_fence_init);
++module_exit(sync_fence_exit);
++MODULE_LICENSE("GPL");
++
+-- 
+2.56.1
