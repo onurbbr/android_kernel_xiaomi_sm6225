@@ -1,0 +1,6 @@
+obj-m += frpc-adsprpc.o
+frpc-adsprpc-objs += adsprpc.o adsprpc_rpmsg.o adsprpc_compat.o
+ccflags-y += -I$(src) -I$(src)/include -I$(src)/include/uapi
+ccflags-y += -I$(SOC)/include -I$(SOC)/include/uapi
+ccflags-y += -Wno-format -Wno-implicit-fallthrough -Wno-missing-prototypes
+ccflags-y += -DCONFIG_MSM_ADSPRPC=1
