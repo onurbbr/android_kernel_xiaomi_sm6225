@@ -1,0 +1,177 @@
+From 69d49450dd77cc752163a870ae92e4123ef454ee Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 00:27:30 +0300
+Subject: soc: build the rest of the vendor thermal stack
+
+With the sensor block working, the rest of the thermal stack has to exist
+for it to be useful: the SPMI ADC and its trip-point monitor, the PMIC
+temperature alarm, the battery current limit and SOC cooling devices, the
+LMH DCVS driver, the QMI cooling and sensor services, the interconnect and
+DDR cooling devices, and the sleep and memory latency statistics.
+
+Two source changes come with them. msm_lmh_dcvs registered itself with
+builtin_platform_driver(), which cannot work from a module, so it becomes
+module_platform_driver(). And adc_tm5_get_temp() rejected any read whose
+scale was not IIO_VAL_INT, while the SPMI ADC reports temperature as
+IIO_VAL_FRACTIONAL, so every channel read failed.
+
+Built as modules, like the sensor block, so they come up from vendor_dlkm
+after userspace exists.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ tree/Kbuild                                   | 111 ++++++++++++++++++
+ tree/drivers/thermal/qcom/msm_lmh_dcvs.c      |   5 +-
+ tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c |   3 -
+ 3 files changed, 115 insertions(+), 4 deletions(-)
+
+diff --git a/tree/Kbuild b/tree/Kbuild
+index b7d183b..a3a99d7 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -730,3 +730,114 @@ CFLAGS_drivers/thermal/qcom/tsens-8960.o += -I$(M)/drivers/thermal/qcom $(SOC_CO
+ obj-m += mi_thermal_interface.o
+ mi_thermal_interface-y := drivers/thermal/mi_thermal_interface.o
+ CFLAGS_drivers/thermal/mi_thermal_interface.o += -I$(M)/drivers/thermal -I$(M)/include
++
++# SM6225 thermal followers, ADC, DCVS memlat, CX ipeak and platform modules.
++obj-m += qcom-vadc-common.o
++qcom-vadc-common-y := drivers/iio/adc/qcom-vadc-common.o
++CFLAGS_drivers/iio/adc/qcom-vadc-common.o += -I$(M)/drivers/iio/adc -I$(M)/include
++
++obj-m += qcom-spmi-adc5.o
++qcom-spmi-adc5-y := drivers/iio/adc/qcom-spmi-adc5.o
++CFLAGS_drivers/iio/adc/qcom-spmi-adc5.o += -I$(M)/drivers/iio/adc -I$(M)/include $(SOC_COMMON_INC)
++
++obj-m += qcom-spmi-adc-tm5.o
++qcom-spmi-adc-tm5-y := drivers/thermal/qcom/qcom-spmi-adc-tm5.o
++CFLAGS_drivers/thermal/qcom/qcom-spmi-adc-tm5.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/iio/adc -I$(M)/include
++
++obj-m += qcom-spmi-temp-alarm.o
++qcom-spmi-temp-alarm-y := drivers/thermal/qcom/qcom-spmi-temp-alarm.o
++CFLAGS_drivers/thermal/qcom/qcom-spmi-temp-alarm.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += bcl_pmic5.o
++bcl_pmic5-y := drivers/thermal/qcom/bcl_pmic5.o
++CFLAGS_drivers/thermal/qcom/bcl_pmic5.o += -I$(M)/drivers/thermal/qcom $(SOC_COMMON_INC)
++
++obj-m += bcl_soc.o
++bcl_soc-y := drivers/thermal/qcom/bcl_soc.o
++CFLAGS_drivers/thermal/qcom/bcl_soc.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += msm_lmh_dcvs.o
++msm_lmh_dcvs-y := drivers/thermal/qcom/msm_lmh_dcvs.o
++CFLAGS_drivers/thermal/qcom/msm_lmh_dcvs.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += lmh_cpu_vdd_cdev.o
++lmh_cpu_vdd_cdev-y := drivers/thermal/qcom/lmh_cpu_vdd_cdev.o
++CFLAGS_drivers/thermal/qcom/lmh_cpu_vdd_cdev.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += cx_ipeak.o
++cx_ipeak-y := drivers/soc/qcom/cx_ipeak.o
++CFLAGS_drivers/soc/qcom/cx_ipeak.o += -I$(M)/drivers/soc/qcom -I$(M)/include
++
++obj-m += cx_ipeak_cdev.o
++cx_ipeak_cdev-y := drivers/thermal/qcom/cx_ipeak_cdev.o
++CFLAGS_drivers/thermal/qcom/cx_ipeak_cdev.o += -I$(M)/drivers/thermal/qcom -I$(M)/include
++
++obj-m += qti_qmi_cdev.o
++qti_qmi_cdev-y := drivers/thermal/qcom/qmi_cooling.o drivers/thermal/qcom/thermal_mitigation_device_service_v01.o
++CFLAGS_drivers/thermal/qcom/qmi_cooling.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/soc/qcom -I$(M)/include
++CFLAGS_drivers/thermal/qcom/thermal_mitigation_device_service_v01.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/soc/qcom -I$(M)/include
++
++obj-m += qti_qmi_sensor.o
++qti_qmi_sensor-y := drivers/thermal/qcom/qmi_sensors.o drivers/thermal/qcom/thermal_sensor_service_v01.o
++CFLAGS_drivers/thermal/qcom/qmi_sensors.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/soc/qcom -I$(M)/include
++CFLAGS_drivers/thermal/qcom/thermal_sensor_service_v01.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/soc/qcom -I$(M)/include
++
++obj-m += regulator_cdev.o
++regulator_cdev-y := drivers/thermal/qcom/regulator_cdev.o
++CFLAGS_drivers/thermal/qcom/regulator_cdev.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += rpm_smd_cooling_device.o
++rpm_smd_cooling_device-y := drivers/thermal/qcom/rpm_smd_cooling_device.o
++CFLAGS_drivers/thermal/qcom/rpm_smd_cooling_device.o += -I$(M)/drivers/thermal/qcom -I$(M)/include
++
++obj-m += qti_userspace_cdev.o
++qti_userspace_cdev-y := drivers/thermal/qcom/qti_userspace_cdev.o
++CFLAGS_drivers/thermal/qcom/qti_userspace_cdev.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += cpu_hotplug.o
++cpu_hotplug-y := drivers/thermal/qcom/cpu_hotplug.o
++CFLAGS_drivers/thermal/qcom/cpu_hotplug.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += ddr_cdev.o
++ddr_cdev-y := drivers/thermal/qcom/ddr_cdev.o
++CFLAGS_drivers/thermal/qcom/ddr_cdev.o += -I$(M)/drivers/thermal/qcom
++
++obj-m += thermal_pause.o
++thermal_pause-y := drivers/thermal/qcom/thermal_pause.o
++CFLAGS_drivers/thermal/qcom/thermal_pause.o += -I$(M)/drivers/thermal/qcom $(SOC_COMMON_INC)
++
++obj-m += cpu_phys_log_map.o
++cpu_phys_log_map-y := drivers/soc/qcom/cpu_phys_log_map.o
++CFLAGS_drivers/soc/qcom/cpu_phys_log_map.o += -I$(M)/include
++
++obj-m += memlat.o
++memlat-y := drivers/soc/qcom/dcvs/memlat.o
++CFLAGS_drivers/soc/qcom/dcvs/memlat.o += -I$(M)/drivers/soc/qcom/dcvs -I$(M)/include $(SOC_COMMON_INC)
++
++obj-m += soc_sleep_stats.o
++soc_sleep_stats-y := drivers/soc/qcom/soc_sleep_stats.o
++CFLAGS_drivers/soc/qcom/soc_sleep_stats.o += -I$(M)/drivers/soc/qcom $(SOC_COMMON_INC)
++
++obj-m += rpm_master_stat.o
++rpm_master_stat-y := drivers/soc/qcom/rpm_master_stat.o
++CFLAGS_drivers/soc/qcom/rpm_master_stat.o += -I$(M)/drivers/soc/qcom -I$(M)/include
++
++obj-m += serial_num.o
++serial_num-y := drivers/soc/qcom/serial_num.o
++CFLAGS_drivers/soc/qcom/serial_num.o += -I$(M)/drivers/soc/qcom
++
++obj-m += cpumaxfreq.o
++cpumaxfreq-y := drivers/cpufreq/cpumaxfreq.o
++CFLAGS_drivers/cpufreq/cpumaxfreq.o += -I$(M)/drivers/cpufreq
++
++obj-m += cdsp-loader.o
++cdsp-loader-y := drivers/soc/qcom/qdsp6v2/cdsp-loader.o
++CFLAGS_drivers/soc/qcom/qdsp6v2/cdsp-loader.o += -I$(M)/drivers/soc/qcom/qdsp6v2 $(SOC_COMMON_INC)
++
++obj-m += heap_mem_ext_v01.o
++heap_mem_ext_v01-y := drivers/soc/qcom/memshare/heap_mem_ext_v01.o
++CFLAGS_drivers/soc/qcom/memshare/heap_mem_ext_v01.o += -I$(M)/drivers/soc/qcom/memshare -I$(M)/include
++
++obj-m += msm_memshare.o
++msm_memshare-y := drivers/soc/qcom/memshare/msm_memshare.o
++CFLAGS_drivers/soc/qcom/memshare/msm_memshare.o += -I$(M)/drivers/soc/qcom/memshare $(SOC_COMMON_INC)
+diff --git a/tree/drivers/thermal/qcom/msm_lmh_dcvs.c b/tree/drivers/thermal/qcom/msm_lmh_dcvs.c
+index d3d53f5..7160254 100644
+--- a/tree/drivers/thermal/qcom/msm_lmh_dcvs.c
++++ b/tree/drivers/thermal/qcom/msm_lmh_dcvs.c
+@@ -419,5 +419,8 @@ static struct platform_driver limits_dcvs_driver = {
+ 		.of_match_table = limits_dcvs_match,
+ 	},
+ };
+-builtin_platform_driver(limits_dcvs_driver);
++/* tapas: build this as a module, so it probes once vendor_dlkm is up
++ * rather than from the kernel image before userspace exists.
++ */
++module_platform_driver(limits_dcvs_driver);
+ MODULE_LICENSE("GPL v2");
+diff --git a/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c b/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c
+index c755f5b..89b80fa 100644
+--- a/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c
++++ b/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c
+@@ -368,9 +368,6 @@ static int adc_tm5_get_temp(struct thermal_zone_device *tz, int *temp)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	if (ret != IIO_VAL_INT)
+-		return -EINVAL;
+-
+ 	return 0;
+ }
+ 
+-- 
+2.56.1
+
