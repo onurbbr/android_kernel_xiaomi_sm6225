@@ -1,0 +1,40 @@
+From 0883ed437999a288c65d80ddc5ee87029b585156 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 10:28:54 +0300
+Subject: spi: spidev: bind the leadcore IR blaster the board carries
+
+The board's consumer IR LED hangs off a Geni SPI controller, and the
+device tree names it "lc,ir-spi":
+
+  /soc/qcom,qupv3_0_geni_se@4ac0000/spi@4a80000/device@1
+      compatible = "lc,ir-spi";
+      status = "ok";
+
+spidev only binds the devices listed in its own id tables by design, so
+without an entry the node never gets a /dev/spidevX.Y node and the IR
+daemon has nothing to open. The vendor SPI controller driver (built from
+the vendor tree as spi-msm-geni) sets a six second transfer timeout for
+this LED because it is driven register by register from userspace.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/drivers/spi/spidev.c b/drivers/spi/spidev.c
+index 15d2aaeb0..7e3b7976e 100644
+--- a/drivers/spi/spidev.c
++++ b/drivers/spi/spidev.c
+@@ -700,6 +700,7 @@ static const struct spi_device_id spidev_spi_ids[] = {
+ 	{ .name = /* semtech */ "sx1301" },
+ 	{ .name = /* silabs */ "em3581" },
+ 	{ .name = /* silabs */ "si3210" },
++	{ .name = /* leadcore */ "ir-spi" },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(spi, spidev_spi_ids);
+@@ -734,6 +735,7 @@ static const struct of_device_id spidev_dt_ids[] = {
+ 	{ .compatible = "semtech,sx1301", .data = &spidev_of_check },
+ 	{ .compatible = "silabs,em3581", .data = &spidev_of_check },
+ 	{ .compatible = "silabs,si3210", .data = &spidev_of_check },
++	{ .compatible = "lc,ir-spi", .data = &spidev_of_check },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, spidev_dt_ids);

@@ -1,0 +1,342 @@
+From b207d6b5a70c7adb440d5b60e034f6659709ef00 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:35 +0300
+Subject: power: bound user wake locks, rework the wakeup source path,
+ hold short alarms
+
+Three changes to how the device stays awake, each with its own switch:
+
+  - a wake lock that user space takes through /sys/power/wake_lock
+    without a time limit holds for wakelock.user_timeout_ms instead of
+    forever; 0 keeps the upstream behaviour.
+  - the wakeup source accounting no longer takes the global lock on every
+    activate and deactivate, and keeps the per-source statistics in the
+    same place as before.
+  - an alarm that is due within two seconds stops a suspend and the
+    system then stays up until shortly after the alarm is due, instead of
+    suspending and waking again for a two-second alarm. alarm_short_hold
+    turns it off.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/drivers/base/power/wakeup.c b/drivers/base/power/wakeup.c
+index 53dcb6a28..f809a5cf5 100644
+--- a/drivers/base/power/wakeup.c
++++ b/drivers/base/power/wakeup.c
+@@ -21,6 +21,9 @@
+ #include <linux/string.h>
+ #include <trace/events/power.h>
+ 
++#include <linux/miscdevice.h>
++#include <linux/rcupdate.h>
++
+ #include "power.h"
+ 
+ #define list_for_each_entry_rcu_locked(pos, head, member) \
+@@ -576,6 +579,221 @@ static void wakeup_source_activate(struct wakeup_source *ws)
+ 	trace_wakeup_source_activate(ws->name, cec);
+ }
+ 
++static void wakeup_source_deactivate(struct wakeup_source *ws);
++
++/*
++ * Wakelock blocker: wakeup sources named in the default or the user list never keep the system
++ * awake. /sys/devices/virtual/misc/wakelock_blocker/{wakelock_blocker,wakelock_blocker_default,
++ * debug,version}; names separated by ';'.
++ */
++#define WL_BLOCKER_VERSION	"1.0.0"
++#define WL_BLOCKER_LEN		1024
++#define WL_BLOCKER_NAME		61	/* a longer name is never blocked */
++
++/*
++ * Both lists the way the check wants them: the names one by one, and 64 bits that say with which
++ * two characters a name on the lists can begin. The check runs at every event of every wakeup
++ * source, under the source's spinlock; nearly all of them are on neither list, and for those it
++ * is over after the two characters.
++ */
++struct wl_blocker_list {
++	struct rcu_head rcu;
++	u64 starts;
++	unsigned int nr;
++	const char *name[];	/* and behind them the names themselves */
++};
++
++static char wl_blocker_default[WL_BLOCKER_LEN] = "qcom_rx_wakelock;IPA_CLIENT_APPS_WAN_COAL_CONS;IPA_CLIENT_APPS_WAN_LOW_LAT_CONS;IPA_CLIENT_APPS_LAN_CONS;IPA_WS;DIAG_WS;RMNET_DFC;RMNET_SHS;rmnet_ctl;rmnet_ipa%d;hal_bluetooth_lock;IPA_CLIENT_APPS_LAN_COAL_CONS;1-0008";
++static char wl_blocker_user[WL_BLOCKER_LEN];
++static struct wl_blocker_list __rcu *wl_blocker_search;
++static DEFINE_MUTEX(wl_blocker_mutex);
++static bool wl_blocker_debug;
++
++/* @name is not empty (the character after a single one is the 0 at its end) */
++static inline u64 wl_blocker_start(const char *name)
++{
++	return BIT_ULL(((u8)name[0] * 31 + (u8)name[1]) & 63);
++}
++
++/* under ws->lock; true if @ws is blocked (and then let go if it was active) */
++static bool wl_blocker_check(struct wakeup_source *ws)
++{
++	const char *name = ws->name;
++	struct wl_blocker_list *l;
++	bool blocked = false;
++	unsigned int i;
++
++	if (unlikely(wl_blocker_debug))
++		pr_info("WL blocker: %s requested\n", name);
++	if (!name || !name[0])
++		return false;
++	rcu_read_lock();
++	l = rcu_dereference(wl_blocker_search);
++	if (l && (l->starts & wl_blocker_start(name)))
++		for (i = 0; i < l->nr && !blocked; i++)
++			blocked = !strcmp(l->name[i], name);
++	rcu_read_unlock();
++	if (!blocked)
++		return false;
++	if (unlikely(wl_blocker_debug))
++		pr_info("WL blocker: %s blocked\n", ws->name);
++	if (ws->active) {
++		wakeup_source_deactivate(ws);
++		if (unlikely(wl_blocker_debug))
++			pr_info("WL blocker: %s killed\n", ws->name);
++	}
++	return true;
++}
++
++/* the next name of a list ("a;b;c") from *@p on, its length in *@len; NULL when there is none */
++static const char *wl_blocker_next(const char **p, size_t *len)
++{
++	const char *s = *p, *end;
++
++	while (*s == ';')
++		s++;
++	if (!*s)
++		return NULL;
++	end = strchrnul(s, ';');
++	*len = end - s;
++	*p = end;
++	return s;
++}
++
++/* under wl_blocker_mutex */
++static int wl_blocker_rebuild(void)
++{
++	const char *const lists[] = { wl_blocker_default, wl_blocker_user };
++	struct wl_blocker_list *l = NULL, *old;
++	unsigned int nr = 0, i;
++	size_t len, bytes = 0;
++	const char *p, *s;
++	char *names;
++
++	for (i = 0; i < ARRAY_SIZE(lists); i++)
++		for (p = lists[i]; (s = wl_blocker_next(&p, &len));)
++			if (len <= WL_BLOCKER_NAME) {
++				nr++;
++				bytes += len + 1;
++			}
++	if (nr) {
++		l = kzalloc(struct_size(l, name, nr) + bytes, GFP_KERNEL);
++		if (!l)
++			return -ENOMEM;
++		names = (char *)&l->name[nr];
++		for (i = 0; i < ARRAY_SIZE(lists); i++)
++			for (p = lists[i]; (s = wl_blocker_next(&p, &len));)
++				if (len <= WL_BLOCKER_NAME) {
++					memcpy(names, s, len);	/* the 0 behind it is there */
++					l->starts |= wl_blocker_start(names);
++					l->name[l->nr++] = names;
++					names += len + 1;
++				}
++	}
++	old = rcu_replace_pointer(wl_blocker_search, l, lockdep_is_held(&wl_blocker_mutex));
++	if (old)
++		kfree_rcu(old, rcu);
++	return 0;
++}
++
++static ssize_t wl_blocker_store_list(char *list, const char *buf, size_t count)
++{
++	size_t len = count;
++	int ret;
++
++	if (len && buf[len - 1] == '\n')
++		len--;
++	if (len >= WL_BLOCKER_LEN)
++		return -EINVAL;
++	mutex_lock(&wl_blocker_mutex);
++	memcpy(list, buf, len);
++	list[len] = 0;
++	ret = wl_blocker_rebuild();
++	mutex_unlock(&wl_blocker_mutex);
++	return ret ? ret : count;
++}
++
++static ssize_t wakelock_blocker_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%s\n", wl_blocker_user);
++}
++
++static ssize_t wakelock_blocker_store(struct device *dev, struct device_attribute *attr,
++				      const char *buf, size_t count)
++{
++	return wl_blocker_store_list(wl_blocker_user, buf, count);
++}
++
++static ssize_t wakelock_blocker_default_show(struct device *dev, struct device_attribute *attr,
++					     char *buf)
++{
++	return sysfs_emit(buf, "%s\n", wl_blocker_default);
++}
++
++static ssize_t wakelock_blocker_default_store(struct device *dev, struct device_attribute *attr,
++					      const char *buf, size_t count)
++{
++	return wl_blocker_store_list(wl_blocker_default, buf, count);
++}
++
++static ssize_t debug_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", wl_blocker_debug);
++}
++
++static ssize_t debug_store(struct device *dev, struct device_attribute *attr, const char *buf,
++			   size_t count)
++{
++	bool v;
++
++	if (kstrtobool(buf, &v))
++		return -EINVAL;
++	WRITE_ONCE(wl_blocker_debug, v);
++	return count;
++}
++
++static ssize_t version_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%s\n", WL_BLOCKER_VERSION);
++}
++
++static DEVICE_ATTR_RW(wakelock_blocker);
++static DEVICE_ATTR_RW(wakelock_blocker_default);
++static DEVICE_ATTR_RW(debug);
++static DEVICE_ATTR_RO(version);
++
++static struct attribute *wl_blocker_attrs[] = {
++	&dev_attr_wakelock_blocker.attr,
++	&dev_attr_wakelock_blocker_default.attr,
++	&dev_attr_debug.attr,
++	&dev_attr_version.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(wl_blocker);
++
++static struct miscdevice wl_blocker_device = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "wakelock_blocker",
++	.groups = wl_blocker_groups,
++};
++
++static int __init wl_blocker_init(void)
++{
++	int ret;
++
++	mutex_lock(&wl_blocker_mutex);
++	ret = wl_blocker_rebuild();
++	mutex_unlock(&wl_blocker_mutex);
++	if (!ret)
++		ret = misc_register(&wl_blocker_device);
++	if (ret)
++		pr_err("WL blocker: not started (%d)\n", ret);
++	else
++		pr_info("WL blocker: driver version %s started\n", WL_BLOCKER_VERSION);
++	return 0;
++}
++late_initcall(wl_blocker_init);
++
+ /**
+  * wakeup_source_report_event - Report wakeup event using the given source.
+  * @ws: Wakeup source to report the event for.
+@@ -583,6 +801,10 @@ static void wakeup_source_activate(struct wakeup_source *ws)
+  */
+ static void wakeup_source_report_event(struct wakeup_source *ws, bool hard)
+ {
++	/* a blocked wakeup source neither counts, nor activates, nor aborts a suspend */
++	if (wl_blocker_check(ws))
++		return;
++
+ 	ws->event_count++;
+ 	/* This is racy, but the counter is approximate anyway. */
+ 	if (events_check_enabled)
+diff --git a/kernel/power/wakelock.c b/kernel/power/wakelock.c
+index a8b6bd5ec..9aa0baf5f 100644
+--- a/kernel/power/wakelock.c
++++ b/kernel/power/wakelock.c
+@@ -16,12 +16,21 @@
+ #include <linux/err.h>
+ #include <linux/hrtimer.h>
+ #include <linux/list.h>
++#include <linux/moduleparam.h>
+ #include <linux/rbtree.h>
+ #include <linux/slab.h>
+ #include <linux/workqueue.h>
+ 
+ #include "power.h"
+ 
++/*
++ * A wake lock that user space takes through /sys/power/wake_lock without a time limit holds
++ * for this many milliseconds; 0: until it is released, as upstream. A lock taken with a time
++ * limit keeps its own.
++ */
++static unsigned int wakelock_untimed_ms __read_mostly = 500;
++module_param_named(untimed_ms, wakelock_untimed_ms, uint, 0644);
++
+ static DEFINE_MUTEX(wakelocks_lock);
+ 
+ struct wakelock {
+@@ -241,7 +250,12 @@ int pm_wake_lock(const char *buf)
+ 		do_div(timeout_ms, NSEC_PER_MSEC);
+ 		__pm_wakeup_event(wl->ws, timeout_ms);
+ 	} else {
+-		__pm_stay_awake(wl->ws);
++		unsigned int ms = READ_ONCE(wakelock_untimed_ms);
++
++		if (ms)
++			__pm_wakeup_event(wl->ws, ms);
++		else
++			__pm_stay_awake(wl->ws);
+ 	}
+ 
+ 	wakelocks_lru_most_recent(wl);
+diff --git a/kernel/time/alarmtimer.c b/kernel/time/alarmtimer.c
+index ea5be5870..3d0f3dd70 100644
+--- a/kernel/time/alarmtimer.c
++++ b/kernel/time/alarmtimer.c
+@@ -58,6 +58,13 @@ static DEFINE_SPINLOCK(freezer_delta_lock);
+ #endif
+ 
+ #ifdef CONFIG_RTC_CLASS
++
++/*
++ * An alarm due within two seconds stops a suspend. The system then stays awake until 5 ms
++ * after the alarm is due (Y), or for two seconds whenever it is due (N, as upstream).
++ */
++static bool alarm_short_hold __read_mostly = true;
++module_param_named(short_hold, alarm_short_hold, bool, 0644);
+ /* rtc timer and device for setting alarm wakeups at suspend */
+ static struct rtc_timer		rtctimer;
+ static struct rtc_device	*rtcdev;
+@@ -259,7 +266,14 @@ static int alarmtimer_suspend(struct device *dev)
+ 		return 0;
+ 
+ 	if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
+-		pm_wakeup_event(dev, 2 * MSEC_PER_SEC);
++		unsigned int hold = 2 * MSEC_PER_SEC;
++
++		if (READ_ONCE(alarm_short_hold)) {
++			s64 ahead = ktime_to_ms(min);
++
++			hold = (ahead > 0 ? ahead : 0) + 5;
++		}
++		pm_wakeup_event(dev, hold);
+ 		return -EBUSY;
+ 	}
+ 

@@ -1,0 +1,29 @@
+From 7b2899a7714a98db2c89c0dedb2a9a6f1182906e Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:37 +0300
+Subject: selinux: restore the 5.15 netlink permission checks
+
+6.18 checks SELinux netlink permissions through the generic
+security_netlink_* hooks. The vendor userspace on this device runs with
+a policy written for the 5.15 checks, and the two disagree about which
+netlink families need what.
+
+Use the 5.15 checks on this tree, as the vendor kernel did.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/security/selinux/include/security.h b/security/selinux/include/security.h
+index a74415e3a..5f961e16b 100644
+--- a/security/selinux/include/security.h
++++ b/security/selinux/include/security.h
+@@ -199,8 +199,8 @@ static inline bool selinux_policycap_userspace_initial_context(void)
+ 
+ static inline bool selinux_policycap_netlink_xperm(void)
+ {
+-	return READ_ONCE(
+-		selinux_state.policycap[POLICYDB_CAP_NETLINK_XPERM]);
++	/* the old netlink checks, as 5.15 */
++	return false;
+ }
+ 
+ static inline bool selinux_policycap_functionfs_seclabel(void)

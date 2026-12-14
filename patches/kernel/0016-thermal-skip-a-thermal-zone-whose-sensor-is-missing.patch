@@ -1,0 +1,31 @@
+From e8c76151a322979ba47c703ccbc45040bbd5d0ae Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 13:12:52 +0300
+Subject: thermal: skip a thermal zone whose sensor is missing
+
+The device tree for this SoC has a socd zone that exists only to hold
+cooling-device links; its sensor phandle is absent. 6.18 treats that as
+a fatal error for the whole thermal zone registration, so no zone is
+created at all.
+
+Skip a zone without a sensor, as the vendor 5.15 kernel did, and log it
+at debug level.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/drivers/thermal/thermal_of.c b/drivers/thermal/thermal_of.c
+index 0217a49b0..9177065ca 100644
+--- a/drivers/thermal/thermal_of.c
++++ b/drivers/thermal/thermal_of.c
+@@ -144,8 +144,9 @@ static struct device_node *of_thermal_zone_find(struct device_node *sensor, int
+ 		count = of_count_phandle_with_args(child, "thermal-sensors",
+ 						   "#thermal-sensor-cells");
+ 		if (count <= 0) {
+-			pr_err("%pOFP: missing thermal sensor\n", child);
+-			return ERR_PTR(-EINVAL);
++			/* a zone without a sensor (the phone's socd) is skipped, as 5.15 did */
++			pr_debug("%pOFP: missing thermal sensor\n", child);
++			continue;
+ 		}
+ 
+ 		for (i = 0; i < count; i++) {

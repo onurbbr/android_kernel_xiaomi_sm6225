@@ -1,0 +1,66 @@
+From 89be4bbfa419693f4b1cd789a4418de1b90f89d5 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:36 +0300
+Subject: net: qrtr: allow a userspace nameserver and the ctrl port
+
+Two things the vendor userspace expects and 6.18 does not allow:
+
+  - the QRTR nameserver can be run by a userspace daemon instead of the
+    kernel. Add qrtr.kernel_ns=0 to skip registering the kernel one.
+  - binding the control port is reserved for CAP_NET_ADMIN. The vendor
+    daemon runs with CAP_NET_BIND_SERVICE, as it did on 5.15, so accept
+    that capability for the control port only.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/net/qrtr/af_qrtr.c b/net/qrtr/af_qrtr.c
+index e7b364742..617d02c5b 100644
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -26,6 +26,10 @@
+ 
+ #define QRTR_PORT_CTRL_LEGACY 0xffff
+ 
++static bool kernel_ns = true;
++module_param(kernel_ns, bool, 0444);
++MODULE_PARM_DESC(kernel_ns, "Run built-in kernel QRTR nameserver");
++
+ /**
+  * struct qrtr_hdr_v1 - (I|R)PCrouter packet header version 1
+  * @version: protocol version
+@@ -805,7 +809,9 @@ static int qrtr_port_assign(struct qrtr_sock *ipc, int *port)
+ 	if (!*port) {
+ 		rc = xa_alloc(&qrtr_ports, port, ipc, QRTR_EPH_PORT_RANGE,
+ 				GFP_KERNEL);
+-	} else if (*port < QRTR_MIN_EPH_SOCKET && !capable(CAP_NET_ADMIN)) {
++	} else if (*port < QRTR_MIN_EPH_SOCKET &&
++		   !(capable(CAP_NET_ADMIN) ||
++		     (*port == QRTR_PORT_CTRL && capable(CAP_NET_BIND_SERVICE)))) {
+ 		rc = -EACCES;
+ 	} else if (*port == QRTR_PORT_CTRL) {
+ 		rc = xa_insert(&qrtr_ports, 0, ipc, GFP_KERNEL);
+@@ -1381,9 +1387,11 @@ static int __init qrtr_proto_init(void)
+ 	if (rc)
+ 		goto err_proto;
+ 
+-	rc = qrtr_ns_init();
+-	if (rc)
+-		goto err_sock;
++	if (kernel_ns) {
++		rc = qrtr_ns_init();
++		if (rc)
++			goto err_sock;
++	}
+ 
+ 	return 0;
+ 
+@@ -1397,7 +1405,8 @@ postcore_initcall(qrtr_proto_init);
+ 
+ static void __exit qrtr_proto_fini(void)
+ {
+-	qrtr_ns_remove();
++	if (kernel_ns)
++		qrtr_ns_remove();
+ 	sock_unregister(qrtr_family.family);
+ 	proto_unregister(&qrtr_proto);
+ }

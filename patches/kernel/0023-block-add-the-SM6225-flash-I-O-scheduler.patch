@@ -1,0 +1,416 @@
+From 6fc9f95e0d62d30dc11de737c98d08dff83e5753 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Wed, 9 Dec 2026 16:57:18 +0300
+Subject: block: add the SM6225 flash I/O scheduler
+
+The generic mq-deadline elevator treats a UFS 2.2 or eMMC queue as one
+population, so a burst of dirty-page writeback can occupy every hardware
+tag and the foreground read that draws the next frame waits behind it.
+
+This adds a three-tier FIFO scheduler for the single- and shallow-queue
+storage this SoC has. Requests are classified on insert into UI reads
+(real-time or nice < 0), sync requests, and async writes, each tier with
+its own expiry (16, 48 and 250 ms) and the async tier held to 75% of the
+queue depth so the remaining tags stay available to reads. A sync batch
+cap keeps async writes from starving past eight sync dispatches.
+
+The scheduler is written against the 6.18 elevator API: the classification
+helper takes a non-const request, bio_op() replaces req_op(bio->bi_opf),
+fifo_time is compared as unsigned long, and the mandatory finish_request
+op is provided (the scheduler keeps no per-request state).
+
+It is registered as "sm6225" and selected as the default elevator when the
+board config asks for it; mq-deadline stays available.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/block/Kconfig.iosched b/block/Kconfig.iosched
+index 27f11320b..90d07edb7 100644
+--- a/block/Kconfig.iosched
++++ b/block/Kconfig.iosched
+@@ -44,4 +44,20 @@ config BFQ_CGROUP_DEBUG
+ 	Enable some debugging help. Currently it exports additional stat
+ 	files in a cgroup which can be useful for debugging.
+ 
++config MQ_IOSCHED_SM6225
++	tristate "SM6225 3-tier Flash I/O scheduler"
++	default y
++	help
++	  Lightweight 3-tier blk-mq I/O scheduler tailored for SM6225 UFS 2.2
++	  and eMMC flash storage, prioritizing synchronous UI reads over
++	  background writeback with anti-starvation guarantees.
++
++config MQ_IOSCHED_DEFAULT_SM6225
++	bool "Use SM6225 Flash I/O scheduler by default"
++	depends on MQ_IOSCHED_SM6225=y
++	default y
++	help
++	  Selects the "sm6225" scheduler instead of "mq-deadline" as the
++	  default blk-mq elevator when initializing storage queues.
++
+ endmenu
+diff --git a/block/Makefile b/block/Makefile
+index e7bd320e3..39137dae1 100644
+--- a/block/Makefile
++++ b/block/Makefile
+@@ -25,6 +25,7 @@ obj-$(CONFIG_BLK_CGROUP_IOLATENCY)	+= blk-iolatency.o
+ obj-$(CONFIG_BLK_CGROUP_IOCOST)	+= blk-iocost.o
+ obj-$(CONFIG_MQ_IOSCHED_DEADLINE)	+= mq-deadline.o
+ obj-$(CONFIG_MQ_IOSCHED_KYBER)	+= kyber-iosched.o
++obj-$(CONFIG_MQ_IOSCHED_SM6225)	+= sm6225_iosched.o
+ bfq-y				:= bfq-iosched.o bfq-wf2q.o bfq-cgroup.o
+ obj-$(CONFIG_IOSCHED_BFQ)	+= bfq.o
+ 
+diff --git a/block/elevator.c b/block/elevator.c
+index 2161b6eea..ceddbe154 100644
+--- a/block/elevator.c
++++ b/block/elevator.c
+@@ -729,7 +729,11 @@ void elv_update_nr_hw_queues(struct request_queue *q,
+ void elevator_set_default(struct request_queue *q)
+ {
+ 	struct elv_change_ctx ctx = {
++#ifdef CONFIG_MQ_IOSCHED_DEFAULT_SM6225
++		.name = "sm6225",
++#else
+ 		.name = "mq-deadline",
++#endif
+ 		.no_uevent = true,
+ 	};
+ 	int err;
+diff --git a/block/sm6225_iosched.c b/block/sm6225_iosched.c
+new file mode 100644
+index 000000000000..1b494a368f06
+--- /dev/null
++++ b/block/sm6225_iosched.c
+@@ -0,0 +1,331 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * SM6225 Flash I/O Scheduler ("sm6225")
++ *
++ * Lightweight 3-tier FIFO scheduler designed for SM6225 UFS 2.2 / eMMC
++ * single- and shallow-queue flash storage:
++ *   - Tier 0 (UI Read): RT / elevated-priority synchronous reads (16 ms SLA)
++ *   - Tier 1 (Sync):    Standard reads & sync/flush writes (48 ms SLA)
++ *   - Tier 2 (Async):   Background/async writes (250 ms SLA, anti-starvation)
++ *
++ * Keeps ~25% of hardware queue tags free from async writeback bursts so
++ * foreground UI reads never stall behind dirty-page flushing.
++ */
++
++#include <linux/kernel.h>
++#include <linux/fs.h>
++#include <linux/blkdev.h>
++#include <linux/bio.h>
++#include <linux/hardirq.h>
++#include <linux/ioprio.h>
++#include <linux/jiffies.h>
++#include <linux/list.h>
++#include <linux/module.h>
++#include <linux/sched.h>
++#include <linux/sched/rt.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <trace/events/block.h>
++
++#include "elevator.h"
++#include "blk.h"
++#include "blk-mq.h"
++#include "blk-mq-sched.h"
++
++enum sm6225_io_tier {
++	SM_TIER_UI_READ = 0,
++	SM_TIER_SYNC,
++	SM_TIER_ASYNC,
++	SM_NR_TIERS,
++};
++
++struct sm6225_io_data {
++	spinlock_t lock;
++	struct list_head dispatch;
++	struct list_head fifo[SM_NR_TIERS];
++	unsigned int expire_ms[SM_NR_TIERS];
++	unsigned int sync_batch;
++	unsigned int sync_dispatched;
++	unsigned int async_depth;
++};
++
++static enum sm6225_io_tier sm6225_classify_rq(struct request *rq)
++{
++	u8 ioprio_class = IOPRIO_PRIO_CLASS(req_get_ioprio(rq));
++
++	if (req_op(rq) == REQ_OP_READ &&
++	    (ioprio_class == IOPRIO_CLASS_RT ||
++	     (!in_interrupt() && (rt_task(current) || task_nice(current) < 0))))
++		return SM_TIER_UI_READ;
++
++	if (op_is_sync(rq->cmd_flags))
++		return SM_TIER_SYNC;
++
++	return SM_TIER_ASYNC;
++}
++
++static void sm6225_depth_updated(struct request_queue *q)
++{
++	struct sm6225_io_data *io = q->elevator->elevator_data;
++	unsigned int depth = q->nr_requests;
++
++	/* Reserve ~25% of tags from async writeback to protect foreground read latency. */
++	io->async_depth = max_t(unsigned int, 1U, (depth * 3U) / 4U);
++	blk_mq_set_min_shallow_depth(q, 1);
++}
++
++static void sm6225_limit_depth(blk_opf_t opf, struct blk_mq_alloc_data *data)
++{
++	struct sm6225_io_data *io;
++
++	if (op_is_sync(opf))
++		return;
++
++	io = data->q->elevator->elevator_data;
++	data->shallow_depth = io->async_depth;
++}
++
++static bool sm6225_bio_merge(struct request_queue *q, struct bio *bio,
++			     unsigned int nr_segs)
++{
++	struct sm6225_io_data *io = q->elevator->elevator_data;
++	enum sm6225_io_tier tier = op_is_sync(bio->bi_opf) ? SM_TIER_SYNC : SM_TIER_ASYNC;
++	bool merged;
++
++	spin_lock(&io->lock);
++	merged = blk_bio_list_merge(q, &io->fifo[tier], bio, nr_segs);
++	if (!merged && tier == SM_TIER_SYNC && bio_op(bio) == REQ_OP_READ)
++		merged = blk_bio_list_merge(q, &io->fifo[SM_TIER_UI_READ], bio, nr_segs);
++	spin_unlock(&io->lock);
++
++	return merged;
++}
++
++static void sm6225_insert_requests(struct blk_mq_hw_ctx *hctx,
++				   struct list_head *list,
++				   blk_insert_t flags)
++{
++	struct request_queue *q = hctx->queue;
++	struct sm6225_io_data *io = q->elevator->elevator_data;
++
++	spin_lock(&io->lock);
++	while (!list_empty(list)) {
++		struct request *rq = list_first_entry(list, struct request, queuelist);
++
++		list_del_init(&rq->queuelist);
++		trace_block_rq_insert(rq);
++
++		if (flags & BLK_MQ_INSERT_AT_HEAD) {
++			list_add(&rq->queuelist, &io->dispatch);
++			rq->fifo_time = jiffies;
++		} else {
++			enum sm6225_io_tier tier = sm6225_classify_rq(rq);
++
++			rq->fifo_time = jiffies + msecs_to_jiffies(io->expire_ms[tier]);
++			list_add_tail(&rq->queuelist, &io->fifo[tier]);
++		}
++	}
++	spin_unlock(&io->lock);
++}
++
++static struct request *sm6225_pop_fifo(struct list_head *head)
++{
++	struct request *rq;
++
++	if (list_empty(head))
++		return NULL;
++	rq = list_first_entry(head, struct request, queuelist);
++	list_del_init(&rq->queuelist);
++	return rq;
++}
++
++static bool sm6225_fifo_expired(struct list_head *head, unsigned long now)
++{
++	struct request *rq;
++
++	if (list_empty(head))
++		return false;
++	rq = list_first_entry(head, struct request, queuelist);
++	return time_after_eq(now, (unsigned long)rq->fifo_time);
++}
++
++static struct request *sm6225_dispatch_request(struct blk_mq_hw_ctx *hctx)
++{
++	struct sm6225_io_data *io = hctx->queue->elevator->elevator_data;
++	const unsigned long now = jiffies;
++	struct request *rq = NULL;
++
++	spin_lock(&io->lock);
++
++	rq = sm6225_pop_fifo(&io->dispatch);
++	if (rq)
++		goto unlock;
++
++	/* Service expired async writes or enforce sync_batch anti-starvation cap. */
++	if (!list_empty(&io->fifo[SM_TIER_ASYNC]) &&
++	    (sm6225_fifo_expired(&io->fifo[SM_TIER_ASYNC], now) ||
++	     io->sync_dispatched >= io->sync_batch)) {
++		rq = sm6225_pop_fifo(&io->fifo[SM_TIER_ASYNC]);
++		io->sync_dispatched = 0;
++		goto unlock;
++	}
++
++	/* Service expired sync request before non-expired UI reads to uphold its SLA. */
++	if (sm6225_fifo_expired(&io->fifo[SM_TIER_SYNC], now) &&
++	    !sm6225_fifo_expired(&io->fifo[SM_TIER_UI_READ], now)) {
++		rq = sm6225_pop_fifo(&io->fifo[SM_TIER_SYNC]);
++		io->sync_dispatched++;
++		goto unlock;
++	}
++
++	rq = sm6225_pop_fifo(&io->fifo[SM_TIER_UI_READ]);
++	if (rq) {
++		io->sync_dispatched++;
++		goto unlock;
++	}
++
++	rq = sm6225_pop_fifo(&io->fifo[SM_TIER_SYNC]);
++	if (rq) {
++		io->sync_dispatched++;
++		goto unlock;
++	}
++
++	rq = sm6225_pop_fifo(&io->fifo[SM_TIER_ASYNC]);
++	if (rq)
++		io->sync_dispatched = 0;
++
++unlock:
++	spin_unlock(&io->lock);
++	return rq;
++}
++
++static void sm6225_finish_request(struct request *rq)
++{
++	/* No per-request allocations; nothing to release on completion. */
++}
++
++static bool sm6225_has_work(struct blk_mq_hw_ctx *hctx)
++{
++	struct sm6225_io_data *io = hctx->queue->elevator->elevator_data;
++	int i;
++
++	if (!list_empty_careful(&io->dispatch))
++		return true;
++	for (i = 0; i < SM_NR_TIERS; i++) {
++		if (!list_empty_careful(&io->fifo[i]))
++			return true;
++	}
++	return false;
++}
++
++static int sm6225_init_sched(struct request_queue *q, struct elevator_queue *eq)
++{
++	struct sm6225_io_data *io;
++	int i;
++
++	io = kzalloc_node(sizeof(*io), GFP_KERNEL, q->node);
++	if (!io)
++		return -ENOMEM;
++
++	spin_lock_init(&io->lock);
++	INIT_LIST_HEAD(&io->dispatch);
++	for (i = 0; i < SM_NR_TIERS; i++)
++		INIT_LIST_HEAD(&io->fifo[i]);
++
++	io->expire_ms[SM_TIER_UI_READ] = 16;
++	io->expire_ms[SM_TIER_SYNC] = 48;
++	io->expire_ms[SM_TIER_ASYNC] = 250;
++	io->sync_batch = 8;
++
++	eq->elevator_data = io;
++	blk_queue_flag_set(QUEUE_FLAG_SQ_SCHED, q);
++	q->elevator = eq;
++	sm6225_depth_updated(q);
++	return 0;
++}
++
++static void sm6225_exit_sched(struct elevator_queue *eq)
++{
++	struct sm6225_io_data *io = eq->elevator_data;
++	int i;
++
++	WARN_ON_ONCE(!list_empty(&io->dispatch));
++	for (i = 0; i < SM_NR_TIERS; i++)
++		WARN_ON_ONCE(!list_empty(&io->fifo[i]));
++	kfree(io);
++}
++
++#define SM_ATTR_SHOW(name, field)					\
++static ssize_t sm6225_##name##_show(struct elevator_queue *e, char *page) \
++{									\
++	struct sm6225_io_data *io = e->elevator_data;			\
++	return sysfs_emit(page, "%u\n", READ_ONCE(io->field));		\
++}
++
++#define SM_ATTR_STORE(name, field, min_v, max_v)			\
++static ssize_t sm6225_##name##_store(struct elevator_queue *e,		\
++				     const char *page, size_t count)	\
++{									\
++	struct sm6225_io_data *io = e->elevator_data;			\
++	unsigned int val;						\
++	int ret;							\
++									\
++	ret = kstrtouint(page, 0, &val);				\
++	if (ret)							\
++		return ret;						\
++	WRITE_ONCE(io->field, clamp(val, (min_v), (max_v)));		\
++	return count;							\
++}
++
++#define SM_ELV_ATTR(name, field, min_v, max_v)				\
++	SM_ATTR_SHOW(name, field)					\
++	SM_ATTR_STORE(name, field, min_v, max_v)
++
++SM_ELV_ATTR(ui_read_expire_ms, expire_ms[SM_TIER_UI_READ], 1U, 1000U);
++SM_ELV_ATTR(sync_expire_ms, expire_ms[SM_TIER_SYNC], 1U, 5000U);
++SM_ELV_ATTR(async_expire_ms, expire_ms[SM_TIER_ASYNC], 10U, 30000U);
++SM_ELV_ATTR(sync_batch, sync_batch, 1U, 64U);
++SM_ELV_ATTR(async_depth, async_depth, 1U, 1024U);
++
++static const struct elv_fs_entry sm6225_iosched_attrs[] = {
++	__ATTR(ui_read_expire_ms, 0644, sm6225_ui_read_expire_ms_show, sm6225_ui_read_expire_ms_store),
++	__ATTR(sync_expire_ms, 0644, sm6225_sync_expire_ms_show, sm6225_sync_expire_ms_store),
++	__ATTR(async_expire_ms, 0644, sm6225_async_expire_ms_show, sm6225_async_expire_ms_store),
++	__ATTR(sync_batch, 0644, sm6225_sync_batch_show, sm6225_sync_batch_store),
++	__ATTR(async_depth, 0644, sm6225_async_depth_show, sm6225_async_depth_store),
++	__ATTR_NULL
++};
++
++static struct elevator_type sm6225_iosched_type = {
++	.ops = {
++		.depth_updated		= sm6225_depth_updated,
++		.limit_depth		= sm6225_limit_depth,
++		.bio_merge		= sm6225_bio_merge,
++		.insert_requests	= sm6225_insert_requests,
++		.dispatch_request	= sm6225_dispatch_request,
++		.finish_request		= sm6225_finish_request,
++		.has_work		= sm6225_has_work,
++		.init_sched		= sm6225_init_sched,
++		.exit_sched		= sm6225_exit_sched,
++	},
++	.elevator_attrs = sm6225_iosched_attrs,
++	.elevator_name = "sm6225",
++	.elevator_owner = THIS_MODULE,
++};
++
++static int __init sm6225_iosched_init(void)
++{
++	return elv_register(&sm6225_iosched_type);
++}
++
++static void __exit sm6225_iosched_exit(void)
++{
++	elv_unregister(&sm6225_iosched_type);
++}
++
++module_init(sm6225_iosched_init);
++module_exit(sm6225_iosched_exit);
++
++MODULE_AUTHOR("onurbbr");
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("SM6225 3-tier Flash I/O scheduler");

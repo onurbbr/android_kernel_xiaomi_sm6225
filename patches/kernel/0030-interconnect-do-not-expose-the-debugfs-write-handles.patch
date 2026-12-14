@@ -1,0 +1,23 @@
+From 4e468e28e23dd48c68a77f8991882e5f724fe5af Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Mon, 14 Dec 2026 18:31:37 +0300
+Subject: interconnect: do not expose the debugfs write handles
+
+INTERCONNECT_ALLOW_WRITE_DEBUGFS was left defined, so any process with
+access to debugfs could change an interconnect node's bandwidth from
+userspace, bypassing the consumers that vote on it. Nothing on this board
+uses it; drop it, which is also how upstream ships the file.
+
+diff --git a/drivers/interconnect/debugfs-client.c b/drivers/interconnect/debugfs-client.c
+index 78291bba8..83b04e3b6 100644
+--- a/drivers/interconnect/debugfs-client.c
++++ b/drivers/interconnect/debugfs-client.c
+@@ -13,7 +13,7 @@
+  * configuration option for this feature.
+  * People who want to use this will need to modify the source code directly.
+  */
+-#define INTERCONNECT_ALLOW_WRITE_DEBUGFS
++/* #define INTERCONNECT_ALLOW_WRITE_DEBUGFS */
+ 
+ #if defined(INTERCONNECT_ALLOW_WRITE_DEBUGFS) && defined(CONFIG_DEBUG_FS)
+ 

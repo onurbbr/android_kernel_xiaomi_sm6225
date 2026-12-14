@@ -1,0 +1,74 @@
+From b341ee2d2a048b3d32a646202d387e3b459a7966 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 13:12:25 +0300
+Subject: init: put the built-in initramfs after the bootloader's
+
+The bootloader passes the device's own vendor_boot and init_boot
+ramdisks, which carry its fstab, its init and its recovery. Upstream
+unpacks the built-in initramfs first, so its files are the ones that
+survive a name collision, and on this device that means the built-in
+contents overwrite the vendor ones.
+
+Unpack the bootloader's ramdisks first and the built-in one after, so
+the built-in image adds to them instead of replacing them.
+
+Kconfig.gki also selects the DRM display helpers that the vendor display
+modules expect to find built in.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/init/Kconfig.gki b/init/Kconfig.gki
+index f377993b3..7389105b2 100644
+--- a/init/Kconfig.gki
++++ b/init/Kconfig.gki
+@@ -7,6 +7,8 @@ config GKI_HIDDEN_DRM_CONFIGS
+ 	select DRM_PRIVACY_SCREEN if (X86)
+ 	select DRM_TTM if (HAS_IOMEM && DRM)
+ 	select DRM_BRIDGE_CONNECTOR
++	select DRM_CLIENT if (DRM)
++	select DRM_DISPLAY_HELPER if (DRM)
+ 	select DRM_DISPLAY_DP_HELPER
+ 	select DRM_DISPLAY_HDCP_HELPER
+ 	select DRM_DISPLAY_HDMI_HELPER
+diff --git a/init/initramfs.c b/init/initramfs.c
+index 3cee8b50a..da6bf0462 100644
+--- a/init/initramfs.c
++++ b/init/initramfs.c
+@@ -719,13 +719,20 @@ static void __init populate_initrd_image(char *err)
+ 
+ static void __init unpack_initramfs(async_cookie_t cookie)
+ {
+-	/* Load the built in initramfs */
+-	char *err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
+-	if (err)
+-		panic_show_mem("%s", err); /* Failed to decompress INTERNAL initramfs */
++	char *err;
+ 
+-	if (!initrd_start || IS_ENABLED(CONFIG_INITRAMFS_FORCE))
++	/*
++	 * initramfs_last: the built-in initramfs goes on after the ramdisk the bootloader passes
++	 * (the device's own vendor_boot and init_boot: its fstab, its init, its recovery), so that
++	 * what it carries -- our modules and their lists -- wins where both have a file. With no
++	 * ramdisk passed, or with INITRAMFS_FORCE, it is the only one.
++	 */
++	if (!initrd_start || IS_ENABLED(CONFIG_INITRAMFS_FORCE)) {
++		err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
++		if (err)
++			panic_show_mem("%s", err); /* Failed to decompress INTERNAL initramfs */
+ 		return;
++	}
+ 
+ 	if (IS_ENABLED(CONFIG_BLK_DEV_RAM))
+ 		printk(KERN_INFO "Trying to unpack rootfs image as initramfs...\n");
+@@ -740,6 +747,11 @@ static void __init unpack_initramfs(async_cookie_t cookie)
+ 		printk(KERN_EMERG "Initramfs unpacking failed: %s\n", err);
+ #endif
+ 	}
++
++	/* initramfs_last: and the built-in one over it */
++	err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
++	if (err)
++		panic_show_mem("%s", err); /* Failed to decompress INTERNAL initramfs */
+ }
+ 
+ static void __init do_populate_rootfs(void *unused, async_cookie_t cookie)

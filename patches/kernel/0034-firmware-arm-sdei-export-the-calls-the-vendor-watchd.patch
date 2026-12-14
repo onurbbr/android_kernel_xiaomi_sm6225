@@ -1,0 +1,63 @@
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 18:10:00 +0300
+Subject: firmware: arm_sdei: export the calls the vendor watchdog module makes
+
+firmware: arm_sdei: export the calls the vendor watchdog module makes
+
+The vendor SDEI driver is a module and registers the watchdog event
+through sdei_event_register(), sdei_event_enable() and their undo
+counterparts. 7.3 keeps all four global but stops exporting them, so the
+module cannot link. Export them again, together with
+memblock_end_of_DRAM() which the vendor mem-offline module reads to place
+its sections at the top of DRAM. Both were exported before 7.3.
+
+---
+
+diff --git a/drivers/firmware/arm_sdei.c b/drivers/firmware/arm_sdei.c
+index e8dd2f0f3..8e238f449 100644
+--- a/drivers/firmware/arm_sdei.c
++++ b/drivers/firmware/arm_sdei.c
+@@ -447,6 +447,7 @@ int sdei_event_enable(u32 event_num)
+ 
+ 	return err;
+ }
++EXPORT_SYMBOL_GPL(sdei_event_enable);
+ 
+ static int sdei_api_event_disable(u32 event_num)
+ {
+@@ -488,6 +489,7 @@ int sdei_event_disable(u32 event_num)
+ 
+ 	return err;
+ }
++EXPORT_SYMBOL_GPL(sdei_event_disable);
+ 
+ static int sdei_api_event_unregister(u32 event_num)
+ {
+@@ -540,6 +542,7 @@ int sdei_event_unregister(u32 event_num)
+ 
+ 	return err;
+ }
++EXPORT_SYMBOL_GPL(sdei_event_unregister);
+ 
+ /*
+  * unregister events, but don't destroy them as they are re-registered by
+@@ -636,6 +639,7 @@ int sdei_event_register(u32 event_num, sdei_event_callback *cb, void *arg)
+ 	mutex_unlock(&sdei_events_lock);
+ 	return err;
+ }
++EXPORT_SYMBOL_GPL(sdei_event_register);
+ 
+ static int sdei_reregister_shared(void)
+ {
+diff --git a/mm/memblock.c b/mm/memblock.c
+index e6fdf95a0..955027e7c 100644
+--- a/mm/memblock.c
++++ b/mm/memblock.c
+@@ -1974,6 +1974,7 @@ phys_addr_t __init_memblock memblock_end_of_DRAM(void)
+ 
+ 	return (memblock.memory.regions[idx].base + memblock.memory.regions[idx].size);
+ }
++EXPORT_SYMBOL_GPL(memblock_end_of_DRAM);
+ 
+ static phys_addr_t __init_memblock __find_max_addr(phys_addr_t limit)
+ {

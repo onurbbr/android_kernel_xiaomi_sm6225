@@ -1,0 +1,90 @@
+From 07860443d5db4b593b7f8427c684bb080d0492d5 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:39:27 +0300
+Subject: signal: hand a kill of a large process to the OOM reaper
+
+When one process kills another, the victim's address space is only
+released after all of its threads have exited, which for a large process
+can take a while and leaves its memory charged the whole time.
+
+Use the existing OOM reaper for the same job when the victim holds more
+anonymous memory than vm.reap_killed_mb; the reaper path already copes
+with a task that is exiting rather than being OOM-killed.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/kernel/signal.c b/kernel/signal.c
+index 42259b986..a30da889c 100644
+--- a/kernel/signal.c
++++ b/kernel/signal.c
+@@ -1448,6 +1448,24 @@ void lockdep_assert_task_sighand_held(struct task_struct *task)
+ }
+ #endif
+ 
++/* kill_reap: see vm.reap_killed_mb in mm/oom_kill.c */
++static bool reap_killed_process(struct task_struct *p)
++{
++	int mb = READ_ONCE(sysctl_reap_killed_mb);
++	unsigned long pages = 0;
++	struct task_struct *t;
++
++	if (mb <= 0 || same_thread_group(current, p))
++		return false;
++	t = find_lock_task_mm(p);
++	if (t) {
++		pages = get_mm_counter(t->mm, MM_ANONPAGES) +
++			get_mm_counter(t->mm, MM_SWAPENTS);
++		task_unlock(t);
++	}
++	return pages > ((unsigned long)mb << (20 - PAGE_SHIFT));
++}
++
+ /*
+  * send signal info to all the members of a thread group or to the
+  * individual thread if type == PIDTYPE_PID.
+@@ -1467,6 +1485,8 @@ int group_send_sig_info(int sig, struct kernel_siginfo *info,
+ 			bool reap = false;
+ 
+ 			trace_android_vh_killed_process(current, p, &reap);
++			if (!reap)	/* kill_reap */
++				reap = reap_killed_process(p);
+ 			if (reap)
+ 				add_to_oom_reaper(p);
+ 		}
+diff --git a/include/linux/oom.h b/include/linux/oom.h
+--- a/include/linux/oom.h
++++ b/include/linux/oom.h
+@@ -114,4 +114,5 @@
+ extern struct task_struct *find_lock_task_mm(struct task_struct *p);
+ 
+ void add_to_oom_reaper(struct task_struct *p);
++extern int sysctl_reap_killed_mb;	/* kill_reap */
+ #endif /* _INCLUDE_LINUX_OOM_H */
+diff --git a/mm/oom_kill.c b/mm/oom_kill.c
+--- a/mm/oom_kill.c
++++ b/mm/oom_kill.c
+@@ -719,8 +719,24 @@
+ }
+ 
+ #ifdef CONFIG_SYSCTL
++/*
++ * kill_reap -- vm.reap_killed_mb: a process killed by another one is handed to
++ * the OOM reaper when it has more than this much anonymous memory and swap (in
++ * MB), so that the memory comes back without waiting for all its threads to
++ * exit (kernel/signal.c). 0: never.
++ */
++int sysctl_reap_killed_mb __read_mostly = 32;
++
+ static const struct ctl_table vm_oom_kill_table[] = {
+ 	{
++		.procname	= "reap_killed_mb",
++		.data		= &sysctl_reap_killed_mb,
++		.maxlen		= sizeof(sysctl_reap_killed_mb),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++	},
++	{
+ 		.procname	= "panic_on_oom",
+ 		.data		= &sysctl_panic_on_oom,
+ 		.maxlen		= sizeof(sysctl_panic_on_oom),

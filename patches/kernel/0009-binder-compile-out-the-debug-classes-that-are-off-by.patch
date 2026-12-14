@@ -1,0 +1,80 @@
+From 2a19b9a8c97056d7c5e756957403ba7181c9cd80 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:33 +0300
+Subject: binder: compile out the debug classes that are off by default
+
+binder_debug() is a variadic call, a load of the mask and a test at
+every lock and unlock, all along a transaction; the classes that are
+off unless debug_mask asks for them never print anything in a shipped
+build.
+
+Compile those classes out, keeping exactly the ones the shipped
+debug_mask has enabled. Writing another class's bit still does nothing,
+as before; the messages are simply not in the binary.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+index a08b5f8b8..40f1f98c2 100644
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -140,20 +140,33 @@ static int binder_set_stop_on_user_error(const char *val,
+ module_param_call(stop_on_user_error, binder_set_stop_on_user_error,
+ 	param_get_int, &binder_stop_on_user_error, 0644);
+ 
+-static __printf(2, 3) void binder_debug(int mask, const char *format, ...)
++/*
++ * binder_debug_off: the messages of the classes that are off unless debug_mask asks for
++ * them are compiled out -- each was a variadic call, a load of the mask and a test where it stood,
++ * at every lock and unlock, all along a transaction. What debug_mask has on as shipped is as it
++ * was; another class's bit in it prints nothing.
++ */
++#define BINDER_DEBUG_BUILT_IN \
++	(BINDER_DEBUG_USER_ERROR | BINDER_DEBUG_FAILED_TRANSACTION | BINDER_DEBUG_DEAD_TRANSACTION)
++
++static __printf(1, 2) void __binder_debug(const char *format, ...)
+ {
+ 	struct va_format vaf;
+ 	va_list args;
+ 
+-	if (binder_debug_mask & mask) {
+-		va_start(args, format);
+-		vaf.va = &args;
+-		vaf.fmt = format;
+-		pr_info_ratelimited("%pV", &vaf);
+-		va_end(args);
+-	}
++	va_start(args, format);
++	vaf.va = &args;
++	vaf.fmt = format;
++	pr_info_ratelimited("%pV", &vaf);
++	va_end(args);
+ }
+ 
++#define binder_debug(mask, x...) \
++	do { \
++		if ((((mask) & BINDER_DEBUG_BUILT_IN) != 0) && (binder_debug_mask & (mask))) \
++			__binder_debug(x); \
++	} while (0)
++
+ #define binder_txn_error(x...) \
+ 	binder_debug(BINDER_DEBUG_FAILED_TRANSACTION, x)
+ 
+diff --git a/drivers/android/binder_alloc.c b/drivers/android/binder_alloc.c
+index e4488ad86..bf14cf86f 100644
+--- a/drivers/android/binder_alloc.c
++++ b/drivers/android/binder_alloc.c
+@@ -42,9 +42,12 @@ static uint32_t binder_alloc_debug_mask = BINDER_DEBUG_USER_ERROR;
+ module_param_named(debug_mask, binder_alloc_debug_mask,
+ 		   uint, 0644);
+ 
++/* binder_debug_off: as binder.c's binder_debug(), only the class on as shipped */
++#define BINDER_ALLOC_DEBUG_BUILT_IN BINDER_DEBUG_USER_ERROR
++
+ #define binder_alloc_debug(mask, x...) \
+ 	do { \
+-		if (binder_alloc_debug_mask & mask) \
++		if ((((mask) & BINDER_ALLOC_DEBUG_BUILT_IN) != 0) && (binder_alloc_debug_mask & (mask))) \
+ 			pr_info_ratelimited(x); \
+ 	} while (0)
+ 
