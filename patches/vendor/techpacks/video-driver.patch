@@ -1,0 +1,1553 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: media: venus: import the khaje video driver
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/video-driver
+
+This patch records the local state of video-driver: the 17 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/driver/platform/common/src/msm_vidc_platform.c b/tree/driver/platform/common/src/msm_vidc_platform.c
+index a9baa7d..25639b4 100644
+--- a/tree/driver/platform/common/src/msm_vidc_platform.c
++++ b/tree/driver/platform/common/src/msm_vidc_platform.c
+@@ -102,9 +102,10 @@ static struct v4l2_ioctl_ops msm_v4l2_ioctl_ops_enc = {
+ 	.vidioc_dqbuf                   = msm_v4l2_dqbuf,
+ 	.vidioc_streamon                = msm_v4l2_streamon,
+ 	.vidioc_streamoff               = msm_v4l2_streamoff,
+-	.vidioc_s_ctrl                  = msm_v4l2_s_ctrl,
+-	.vidioc_g_ctrl                  = msm_v4l2_g_ctrl,
+-	.vidioc_queryctrl               = msm_v4l2_queryctrl,
++	.vidioc_s_ext_ctrls             = msm_v4l2_s_ext_ctrls,
++	.vidioc_g_ext_ctrls             = msm_v4l2_g_ext_ctrls,
++	.vidioc_try_ext_ctrls           = msm_v4l2_try_ext_ctrls,
++	.vidioc_query_ext_ctrl          = msm_v4l2_query_ext_ctrl,
+ 	.vidioc_querymenu               = msm_v4l2_querymenu,
+ 	.vidioc_subscribe_event         = msm_v4l2_subscribe_event,
+ 	.vidioc_unsubscribe_event       = msm_v4l2_unsubscribe_event,
+@@ -140,9 +141,10 @@ static struct v4l2_ioctl_ops msm_v4l2_ioctl_ops_dec = {
+ 	.vidioc_dqbuf                   = msm_v4l2_dqbuf,
+ 	.vidioc_streamon                = msm_v4l2_streamon,
+ 	.vidioc_streamoff               = msm_v4l2_streamoff,
+-	.vidioc_s_ctrl                  = msm_v4l2_s_ctrl,
+-	.vidioc_g_ctrl                  = msm_v4l2_g_ctrl,
+-	.vidioc_queryctrl               = msm_v4l2_queryctrl,
++	.vidioc_s_ext_ctrls             = msm_v4l2_s_ext_ctrls,
++	.vidioc_g_ext_ctrls             = msm_v4l2_g_ext_ctrls,
++	.vidioc_try_ext_ctrls           = msm_v4l2_try_ext_ctrls,
++	.vidioc_query_ext_ctrl          = msm_v4l2_query_ext_ctrl,
+ 	.vidioc_querymenu               = msm_v4l2_querymenu,
+ 	.vidioc_subscribe_event         = msm_v4l2_subscribe_event,
+ 	.vidioc_unsubscribe_event       = msm_v4l2_unsubscribe_event,
+@@ -153,7 +155,14 @@ static struct v4l2_ctrl_ops msm_v4l2_ctrl_ops = {
+ 	.s_ctrl                         = msm_v4l2_op_s_ctrl,
+ };
+ 
++/* tapas: 5.15 called no wait op; 6.18 wants them (or a queue lock), and these do nothing */
++static void tapas_vb2_wait_nop(struct vb2_queue *q)
++{
++}
++
+ static struct vb2_ops msm_vb2_ops = {
++	.wait_prepare                   = tapas_vb2_wait_nop,
++	.wait_finish                    = tapas_vb2_wait_nop,
+ 	.queue_setup                    = msm_vidc_queue_setup,
+ 	.start_streaming                = msm_vidc_start_streaming,
+ 	.buf_queue                      = msm_vidc_buf_queue,
+diff --git a/tree/driver/vidc/inc/msm_vidc_driver.h b/tree/driver/vidc/inc/msm_vidc_driver.h
+index 4aff5f0..ab0866d 100644
+--- a/tree/driver/vidc/inc/msm_vidc_driver.h
++++ b/tree/driver/vidc/inc/msm_vidc_driver.h
+@@ -19,63 +19,63 @@
+ 
+ enum msm_vidc_debugfs_event;
+ 
+-static inline is_decode_session(struct msm_vidc_inst *inst)
++static inline bool is_decode_session(struct msm_vidc_inst *inst)
+ {
+ 	return inst->domain == MSM_VIDC_DECODER;
+ }
+ 
+-static inline is_encode_session(struct msm_vidc_inst *inst)
++static inline bool is_encode_session(struct msm_vidc_inst *inst)
+ {
+ 	return inst->domain == MSM_VIDC_ENCODER;
+ }
+ 
+-static inline is_image_encode_session(struct msm_vidc_inst *inst)
++static inline bool is_image_encode_session(struct msm_vidc_inst *inst)
+ {
+ 	return inst->codec == MSM_VIDC_HEIC && inst->domain == MSM_VIDC_ENCODER;
+ }
+ 
+-static inline is_image_decode_session(struct msm_vidc_inst *inst)
++static inline bool is_image_decode_session(struct msm_vidc_inst *inst)
+ {
+ 	return inst->codec == MSM_VIDC_HEIC && inst->domain == MSM_VIDC_DECODER;
+ }
+ 
+-static inline is_image_session(struct msm_vidc_inst *inst)
++static inline bool is_image_session(struct msm_vidc_inst *inst)
+ {
+ 	return inst->codec == MSM_VIDC_HEIC;
+ }
+ 
+-static inline is_secure_session(struct msm_vidc_inst *inst)
++static inline bool is_secure_session(struct msm_vidc_inst *inst)
+ {
+ 	return !!(inst->capabilities->cap[SECURE_MODE].value);
+ }
+ 
+-static inline is_input_buffer(enum msm_vidc_buffer_type buffer_type)
++static inline bool is_input_buffer(enum msm_vidc_buffer_type buffer_type)
+ {
+ 	return buffer_type == MSM_VIDC_BUF_INPUT;
+ }
+ 
+-static inline is_output_buffer(enum msm_vidc_buffer_type buffer_type)
++static inline bool is_output_buffer(enum msm_vidc_buffer_type buffer_type)
+ {
+ 	return buffer_type == MSM_VIDC_BUF_OUTPUT;
+ }
+ 
+-static inline is_input_meta_buffer(enum msm_vidc_buffer_type buffer_type)
++static inline bool is_input_meta_buffer(enum msm_vidc_buffer_type buffer_type)
+ {
+ 	return buffer_type == MSM_VIDC_BUF_INPUT_META;
+ }
+ 
+-static inline is_output_meta_buffer(enum msm_vidc_buffer_type buffer_type)
++static inline bool is_output_meta_buffer(enum msm_vidc_buffer_type buffer_type)
+ {
+ 	return buffer_type == MSM_VIDC_BUF_OUTPUT_META;
+ }
+ 
+-static inline is_ts_reorder_allowed(struct msm_vidc_inst *inst)
++static inline bool is_ts_reorder_allowed(struct msm_vidc_inst *inst)
+ {
+ 	return !!(inst->capabilities->cap[TS_REORDER].value &&
+ 		is_decode_session(inst) && !is_image_session(inst));
+ }
+ 
+-static inline is_scaling_enabled(struct msm_vidc_inst *inst)
++static inline bool is_scaling_enabled(struct msm_vidc_inst *inst)
+ {
+ 	return inst->crop.left != inst->compose.left ||
+ 		inst->crop.top != inst->compose.top ||
+@@ -83,13 +83,13 @@ static inline is_scaling_enabled(struct msm_vidc_inst *inst)
+ 		inst->crop.height != inst->compose.height;
+ }
+ 
+-static inline is_rotation_90_or_270(struct msm_vidc_inst *inst)
++static inline bool is_rotation_90_or_270(struct msm_vidc_inst *inst)
+ {
+ 	return inst->capabilities->cap[ROTATION].value == 90 ||
+ 		inst->capabilities->cap[ROTATION].value == 270;
+ }
+ 
+-static inline is_internal_buffer(enum msm_vidc_buffer_type buffer_type)
++static inline bool is_internal_buffer(enum msm_vidc_buffer_type buffer_type)
+ {
+ 	return buffer_type == MSM_VIDC_BUF_BIN ||
+ 		buffer_type == MSM_VIDC_BUF_ARP ||
+diff --git a/tree/driver/vidc/inc/msm_vidc_internal.h b/tree/driver/vidc/inc/msm_vidc_internal.h
+index b4fda30..d4d264d 100644
+--- a/tree/driver/vidc/inc/msm_vidc_internal.h
++++ b/tree/driver/vidc/inc/msm_vidc_internal.h
+@@ -808,7 +808,7 @@ struct msm_vidc_alloc {
+ 	u8                          map_kernel:1;
+ 	struct dma_buf             *dmabuf;
+ #if (KERNEL_VERSION(5, 15, 0) <= LINUX_VERSION_CODE)
+-	struct dma_buf_map          dmabuf_map;
++	struct iosys_map            dmabuf_map;
+ #endif
+ 	void                       *kvaddr;
+ };
+@@ -910,7 +910,7 @@ struct msm_vidc_stability {
+ 
+ struct msm_vidc_sfr {
+ 	u32 bufSize;
+-	u8 rg_data[1];
++	u8 rg_data[];
+ };
+ 
+ #define call_mem_op(c, op, ...)			\
+diff --git a/tree/driver/vidc/inc/msm_vidc_v4l2.h b/tree/driver/vidc/inc/msm_vidc_v4l2.h
+index 579b2d3..786e10d 100644
+--- a/tree/driver/vidc/inc/msm_vidc_v4l2.h
++++ b/tree/driver/vidc/inc/msm_vidc_v4l2.h
+@@ -36,6 +36,12 @@ int msm_v4l2_s_ctrl(struct file *file, void *fh,
+ 		struct v4l2_control *a);
+ int msm_v4l2_g_ctrl(struct file *file, void *fh,
+ 		struct v4l2_control *a);
++int msm_v4l2_s_ext_ctrls(struct file *file, void *fh,
++		struct v4l2_ext_controls *a);
++int msm_v4l2_g_ext_ctrls(struct file *file, void *fh,
++		struct v4l2_ext_controls *a);
++int msm_v4l2_try_ext_ctrls(struct file *file, void *fh,
++		struct v4l2_ext_controls *a);
+ int msm_v4l2_reqbufs(struct file *file, void *fh,
+ 		struct v4l2_requestbuffers *b);
+ int msm_v4l2_qbuf(struct file *file, void *fh,
+@@ -60,6 +66,8 @@ int msm_v4l2_enum_frameintervals(struct file *file, void *fh,
+ 		struct v4l2_frmivalenum *fival);
+ int msm_v4l2_queryctrl(struct file *file, void *fh,
+ 		struct v4l2_queryctrl *ctrl);
++int msm_v4l2_query_ext_ctrl(struct file *file, void *fh,
++		struct v4l2_query_ext_ctrl *qec);
+ int msm_v4l2_querymenu(struct file *file, void *fh,
+ 		struct v4l2_querymenu *qmenu);
+ unsigned int msm_v4l2_poll(struct file *filp,
+diff --git a/tree/driver/vidc/inc/video_generated_h b/tree/driver/vidc/inc/video_generated_h
+new file mode 100644
+index 0000000..b8e3fdf
+--- /dev/null
++++ b/tree/driver/vidc/inc/video_generated_h
+@@ -0,0 +1,4 @@
++/* generated by kernel-6.12/tapas_tp_fix.py */
++#define VIDEO_COMPILE_TIME "build time"
++#define VIDEO_COMPILE_BY "build-user"
++#define VIDEO_COMPILE_HOST "build-host"
+diff --git a/tree/driver/vidc/src/msm_vdec.c b/tree/driver/vidc/src/msm_vdec.c
+index fc82dbf..a103b94 100644
+--- a/tree/driver/vidc/src/msm_vdec.c
++++ b/tree/driver/vidc/src/msm_vdec.c
+@@ -135,6 +135,11 @@ static int msm_vdec_set_bitstream_resolution(struct msm_vidc_inst *inst,
+ 	int rc = 0;
+ 	u32 resolution;
+ 
++	if ((unsigned int)port >= MAX_PORT) {
++		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
++		return -EINVAL;
++	}
++
+ 	resolution = inst->fmts[INPUT_PORT].fmt.pix_mp.width << 16 |
+ 		inst->fmts[INPUT_PORT].fmt.pix_mp.height;
+ 	i_vpr_h(inst, "%s: width: %d height: %d\n", __func__,
+@@ -202,6 +207,11 @@ static int msm_vdec_set_crop_offsets(struct msm_vidc_inst *inst,
+ 	u32 left_offset, top_offset, right_offset, bottom_offset;
+ 	u32 payload[2] = {0};
+ 
++	if ((unsigned int)port >= MAX_PORT) {
++		i_vpr_e(inst, "%s: invalid port %d\n", __func__, port);
++		return -EINVAL;
++	}
++
+ 	left_offset = inst->crop.left;
+ 	top_offset = inst->crop.top;
+ 	right_offset = (inst->fmts[INPUT_PORT].fmt.pix_mp.width -
+@@ -976,6 +986,37 @@ static int msm_vdec_release_input_internal_buffers(struct msm_vidc_inst *inst)
+ 	return 0;
+ }
+ 
++static int msm_vdec_init_psc_payload(struct msm_vidc_inst *inst,
++	u32 *payload, u32 max_payload, u32 *psc_size)
++{
++	const u32 *psc = NULL;
++	u32 size = 0;
++
++	if (inst->codec == MSM_VIDC_H264) {
++		size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_avc);
++		psc = msm_vdec_subscribe_for_psc_avc;
++	} else if (inst->codec == MSM_VIDC_HEVC || inst->codec == MSM_VIDC_HEIC) {
++		size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_hevc);
++		psc = msm_vdec_subscribe_for_psc_hevc;
++	} else if (inst->codec == MSM_VIDC_VP9) {
++		size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_vp9);
++		psc = msm_vdec_subscribe_for_psc_vp9;
++	} else {
++		i_vpr_e(inst, "%s: unsupported codec: %d\n", __func__, inst->codec);
++		return -EINVAL;
++	}
++
++	if (!size || size >= max_payload) {
++		i_vpr_e(inst, "%s: invalid psc size %u\n", __func__, size);
++		return -EINVAL;
++	}
++
++	payload[0] = HFI_MODE_PORT_SETTINGS_CHANGE;
++	memcpy(&payload[1], psc, size * sizeof(u32));
++	*psc_size = size;
++	return 0;
++}
++
+ static int msm_vdec_subscribe_input_port_settings_change(struct msm_vidc_inst *inst,
+ 	enum msm_vidc_port_type port)
+ {
+@@ -983,8 +1024,7 @@ static int msm_vdec_subscribe_input_port_settings_change(struct msm_vidc_inst *i
+ 	struct msm_vidc_core *core;
+ 	u32 payload[32] = {0};
+ 	u32 i, j;
+-	u32 subscribe_psc_size;
+-	const u32 *psc;
++	u32 subscribe_psc_size = 0;
+ 	static const struct msm_vdec_prop_type_handle prop_type_handle_arr[] = {
+ 		{HFI_PROP_BITSTREAM_RESOLUTION,          msm_vdec_set_bitstream_resolution   },
+ 		{HFI_PROP_CROP_OFFSETS,                  msm_vdec_set_crop_offsets           },
+@@ -1005,30 +1045,11 @@ static int msm_vdec_subscribe_input_port_settings_change(struct msm_vidc_inst *i
+ 	core = inst->core;
+ 	i_vpr_h(inst, "%s()\n", __func__);
+ 
+-	payload[0] = HFI_MODE_PORT_SETTINGS_CHANGE;
+-	if (inst->codec == MSM_VIDC_H264) {
+-		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_avc);
+-		psc = msm_vdec_subscribe_for_psc_avc;
+-	} else if (inst->codec == MSM_VIDC_HEVC || inst->codec == MSM_VIDC_HEIC) {
+-		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_hevc);
+-		psc = msm_vdec_subscribe_for_psc_hevc;
+-	} else if (inst->codec == MSM_VIDC_VP9) {
+-		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_vp9);
+-		psc = msm_vdec_subscribe_for_psc_vp9;
+-	} else {
+-		i_vpr_e(inst, "%s: unsupported codec: %d\n", __func__, inst->codec);
+-		psc = NULL;
+-		return -EINVAL;
+-	}
+-
+-	if (!psc || !subscribe_psc_size) {
+-		i_vpr_e(inst, "%s: invalid params\n", __func__);
+-		return -EINVAL;
+-	}
++	rc = msm_vdec_init_psc_payload(inst, payload, ARRAY_SIZE(payload),
++		&subscribe_psc_size);
++	if (rc)
++		return rc;
+ 
+-	payload[0] = HFI_MODE_PORT_SETTINGS_CHANGE;
+-	for (i = 0; i < subscribe_psc_size; i++)
+-		payload[i + 1] = psc[i];
+ 	rc = venus_hfi_session_command(inst,
+ 			HFI_CMD_SUBSCRIBE_MODE,
+ 			port,
+@@ -1037,10 +1058,12 @@ static int msm_vdec_subscribe_input_port_settings_change(struct msm_vidc_inst *i
+ 			((subscribe_psc_size + 1) *
+ 			sizeof(u32)));
+ 
+-	for (i = 0; i < subscribe_psc_size; i++) {
++	for (i = 0; i < subscribe_psc_size && (i + 1) < ARRAY_SIZE(payload); i++) {
++		u32 prop_type = payload[i + 1];
++
+ 		/* set session properties */
+ 		for (j = 0; j < ARRAY_SIZE(prop_type_handle_arr); j++) {
+-			if (prop_type_handle_arr[j].type == psc[i]) {
++			if (prop_type_handle_arr[j].type == prop_type) {
+ 				rc = prop_type_handle_arr[j].handle(inst, port);
+ 				if (rc)
+ 					goto exit;
+@@ -1050,7 +1073,7 @@ static int msm_vdec_subscribe_input_port_settings_change(struct msm_vidc_inst *i
+ 
+ 		/* is property type unknown ? */
+ 		if (j == ARRAY_SIZE(prop_type_handle_arr))
+-			i_vpr_e(inst, "%s: unknown property %#x\n", __func__, psc[i]);
++			i_vpr_e(inst, "%s: unknown property %#x\n", __func__, prop_type);
+ 	}
+ 
+ exit:
+@@ -1162,6 +1185,8 @@ static int msm_vdec_subscribe_metadata(struct msm_vidc_inst *inst,
+ 
+ 	if (port == INPUT_PORT) {
+ 		for (i = 0; i < ARRAY_SIZE(metadata_input_list); i++) {
++			if (count + 1 >= ARRAY_SIZE(payload))
++				break;
+ 			if (capability->cap[metadata_input_list[i]].value &&
+ 				msm_vidc_allow_metadata(inst, metadata_input_list[i])) {
+ 				payload[count + 1] =
+@@ -1171,6 +1196,8 @@ static int msm_vdec_subscribe_metadata(struct msm_vidc_inst *inst,
+ 		}
+ 	} else if (port == OUTPUT_PORT) {
+ 		for (i = 0; i < ARRAY_SIZE(metadata_output_list); i++) {
++			if (count + 1 >= ARRAY_SIZE(payload))
++				break;
+ 			if (capability->cap[metadata_output_list[i]].value &&
+ 				msm_vidc_allow_metadata(inst, metadata_output_list[i])) {
+ 				payload[count + 1] =
+@@ -1743,38 +1770,17 @@ int msm_vdec_subscribe_output_port_settings_change(struct msm_vidc_inst *inst,
+ 	u32 i;
+ 	struct msm_vidc_subscription_params subsc_params;
+ 	u32 subscribe_psc_size = 0;
+-	const u32 *psc = NULL;
+ 
+-	if (!inst) {
++	if (!inst || (unsigned int)port >= MAX_PORT) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+ 	i_vpr_h(inst, "%s()\n", __func__);
+ 
+-	payload[0] = HFI_MODE_PORT_SETTINGS_CHANGE;
+-	if (inst->codec == MSM_VIDC_H264) {
+-		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_avc);
+-		psc = msm_vdec_subscribe_for_psc_avc;
+-	} else if (inst->codec == MSM_VIDC_HEVC || inst->codec == MSM_VIDC_HEIC) {
+-		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_hevc);
+-		psc = msm_vdec_subscribe_for_psc_hevc;
+-	} else if (inst->codec == MSM_VIDC_VP9) {
+-		subscribe_psc_size = ARRAY_SIZE(msm_vdec_subscribe_for_psc_vp9);
+-		psc = msm_vdec_subscribe_for_psc_vp9;
+-	} else {
+-		i_vpr_e(inst, "%s: unsupported codec: %d\n", __func__, inst->codec);
+-		psc = NULL;
+-		return -EINVAL;
+-	}
+-
+-	if (!psc || !subscribe_psc_size) {
+-		i_vpr_e(inst, "%s: invalid params\n", __func__);
+-		return -EINVAL;
+-	}
+-
+-	payload[0] = HFI_MODE_PORT_SETTINGS_CHANGE;
+-	for (i = 0; i < subscribe_psc_size; i++)
+-		payload[i + 1] = psc[i];
++	rc = msm_vdec_init_psc_payload(inst, payload, ARRAY_SIZE(payload),
++		&subscribe_psc_size);
++	if (rc)
++		return rc;
+ 
+ 	rc = venus_hfi_session_command(inst,
+ 			HFI_CMD_SUBSCRIBE_MODE,
+@@ -1785,12 +1791,12 @@ int msm_vdec_subscribe_output_port_settings_change(struct msm_vidc_inst *inst,
+ 			sizeof(u32)));
+ 
+ 	subsc_params = inst->subcr_params[port];
+-	for (i = 0; i < subscribe_psc_size; i++) {
++	for (i = 0; i < subscribe_psc_size && (i + 1) < ARRAY_SIZE(payload); i++) {
+ 		payload[0] = 0;
+-		payload[1] = 0;
+ 		payload_size = 0;
+ 		payload_type = 0;
+-		prop_type = psc[i];
++		prop_type = payload[i + 1];
++		payload[1] = 0;
+ 		switch (prop_type) {
+ 		case HFI_PROP_BITSTREAM_RESOLUTION:
+ 			payload[0] = subsc_params.bitstream_resolution;
+@@ -2285,7 +2291,7 @@ int msm_vdec_qbuf(struct msm_vidc_inst *inst, struct vb2_buffer *vb2)
+ 	return rc;
+ }
+ 
+-static msm_vdec_alloc_and_queue_additional_dpb_buffers(struct msm_vidc_inst *inst)
++static int msm_vdec_alloc_and_queue_additional_dpb_buffers(struct msm_vidc_inst *inst)
+ {
+ 	struct msm_vidc_buffers *buffers;
+ 	struct msm_vidc_buffer *buffer = NULL;
+@@ -2672,7 +2678,7 @@ int msm_vdec_g_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
+ 	}
+ 
+ 	port = v4l2_type_to_driver_port(inst, f->type, __func__);
+-	if (port < 0)
++	if ((unsigned int)port >= MAX_PORT)
+ 		return -EINVAL;
+ 
+ 	memcpy(f, &inst->fmts[port], sizeof(struct v4l2_format));
+@@ -2879,13 +2885,14 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
+ 	int rc = 0;
+ 	struct msm_vidc_core *core;
+ 	u32 array[32] = {0};
+-	u32 i = 0;
++	u32 i = 0, index;
+ 
+ 	if (!inst || !inst->core || !inst->capabilities || !f ||
+ 		f->index >= ARRAY_SIZE(array)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
++	index = f->index;
+ 	core = inst->core;
+ 
+ 	if (f->type == INPUT_MPLANE) {
+@@ -2900,14 +2907,14 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
+ 				idx++;
+ 			}
+ 		}
+-		if (!array[f->index])
++		if (!array[index])
+ 			return -EINVAL;
+-		f->pixelformat = v4l2_codec_from_driver(array[f->index],
++		f->pixelformat = v4l2_codec_from_driver(array[index],
+ 				__func__);
+ 		if (!f->pixelformat)
+ 			return -EINVAL;
+ 		f->flags = V4L2_FMT_FLAG_COMPRESSED;
+-		strlcpy(f->description, "codec", sizeof(f->description));
++		strscpy(f->description, "codec", sizeof(f->description));
+ 	} else if (f->type == OUTPUT_MPLANE) {
+ 		u32 formats = inst->capabilities->cap[PIX_FMTS].step_or_mask;
+ 		u32 idx = 0;
+@@ -2923,17 +2930,17 @@ int msm_vdec_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
+ 				}
+ 			}
+ 		}
+-		if (!array[f->index])
++		if (!array[index])
+ 			return -EINVAL;
+-		f->pixelformat = v4l2_colorformat_from_driver(array[f->index],
++		f->pixelformat = v4l2_colorformat_from_driver(array[index],
+ 				__func__);
+ 		if (!f->pixelformat)
+ 			return -EINVAL;
+-		strlcpy(f->description, "colorformat", sizeof(f->description));
++		strscpy(f->description, "colorformat", sizeof(f->description));
+ 	} else if (f->type == INPUT_META_PLANE || f->type == OUTPUT_META_PLANE) {
+ 		if (!f->index) {
+ 			f->pixelformat = V4L2_META_FMT_VIDC;
+-			strlcpy(f->description, "metadata", sizeof(f->description));
++			strscpy(f->description, "metadata", sizeof(f->description));
+ 		} else {
+ 			return -EINVAL;
+ 		}
+diff --git a/tree/driver/vidc/src/msm_venc.c b/tree/driver/vidc/src/msm_venc.c
+index 07f3707..669a5e7 100644
+--- a/tree/driver/vidc/src/msm_venc.c
++++ b/tree/driver/vidc/src/msm_venc.c
+@@ -1423,7 +1423,7 @@ int msm_venc_g_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
+ 	}
+ 
+ 	port = v4l2_type_to_driver_port(inst, f->type, __func__);
+-	if (port < 0)
++	if ((unsigned int)port >= MAX_PORT)
+ 		return -EINVAL;
+ 
+ 	memcpy(f, &inst->fmts[port], sizeof(struct v4l2_format));
+@@ -1761,7 +1761,7 @@ int msm_venc_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
+ 		if (!f->pixelformat)
+ 			return -EINVAL;
+ 		f->flags = V4L2_FMT_FLAG_COMPRESSED;
+-		strlcpy(f->description, "codec", sizeof(f->description));
++		strscpy(f->description, "codec", sizeof(f->description));
+ 	} else if (f->type == INPUT_MPLANE) {
+ 		u32 formats = inst->capabilities->cap[PIX_FMTS].step_or_mask;
+ 		u32 idx = 0;
+@@ -1780,11 +1780,11 @@ int msm_venc_enum_fmt(struct msm_vidc_inst *inst, struct v4l2_fmtdesc *f)
+ 				__func__);
+ 		if (!f->pixelformat)
+ 			return -EINVAL;
+-		strlcpy(f->description, "colorformat", sizeof(f->description));
++		strscpy(f->description, "colorformat", sizeof(f->description));
+ 	} else if (f->type == INPUT_META_PLANE || f->type == OUTPUT_META_PLANE) {
+ 		if (!f->index) {
+ 			f->pixelformat = V4L2_META_FMT_VIDC;
+-			strlcpy(f->description, "metadata", sizeof(f->description));
++			strscpy(f->description, "metadata", sizeof(f->description));
+ 		} else {
+ 			return -EINVAL;
+ 		}
+diff --git a/tree/driver/vidc/src/msm_vidc.c b/tree/driver/vidc/src/msm_vidc.c
+index 4bd7a2a..f3a312a 100644
+--- a/tree/driver/vidc/src/msm_vidc.c
++++ b/tree/driver/vidc/src/msm_vidc.c
+@@ -113,16 +113,16 @@ int msm_vidc_querycap(void *instance, struct v4l2_capability *cap)
+ 		return -EINVAL;
+ 	}
+ 
+-	strlcpy(cap->driver, MSM_VIDC_DRV_NAME, sizeof(cap->driver));
+-	strlcpy(cap->bus_info, MSM_VIDC_BUS_NAME, sizeof(cap->bus_info));
++	strscpy(cap->driver, MSM_VIDC_DRV_NAME, sizeof(cap->driver));
++	strscpy(cap->bus_info, MSM_VIDC_BUS_NAME, sizeof(cap->bus_info));
+ 	cap->version = MSM_VIDC_VERSION;
+ 
+ 	memset(cap->reserved, 0, sizeof(cap->reserved));
+ 
+ 	if (inst->domain == MSM_VIDC_DECODER)
+-		strlcpy(cap->card, "msm_vidc_decoder", sizeof(cap->card));
++		strscpy(cap->card, "msm_vidc_decoder", sizeof(cap->card));
+ 	else if (inst->domain == MSM_VIDC_ENCODER)
+-		strlcpy(cap->card, "msm_vidc_encoder", sizeof(cap->card));
++		strscpy(cap->card, "msm_vidc_encoder", sizeof(cap->card));
+ 	else
+ 		return -EINVAL;
+ 
+@@ -443,7 +443,7 @@ int msm_vidc_reqbufs(void *instance, struct v4l2_requestbuffers *b)
+ 	}
+ 
+ 	port = v4l2_type_to_driver_port(inst, b->type, __func__);
+-	if (port < 0) {
++	if ((unsigned int)port >= MAX_PORT) {
+ 		rc = -EINVAL;
+ 		goto exit;
+ 	}
+@@ -552,7 +552,7 @@ int msm_vidc_streamon(void *instance, enum v4l2_buf_type type)
+ 		goto exit;
+ 
+ 	port = v4l2_type_to_driver_port(inst, type, __func__);
+-	if (port < 0) {
++	if ((unsigned int)port >= MAX_PORT) {
+ 		rc = -EINVAL;
+ 		goto exit;
+ 	}
+@@ -597,7 +597,7 @@ int msm_vidc_streamoff(void *instance, enum v4l2_buf_type type)
+ 		goto exit;
+ 
+ 	port = v4l2_type_to_driver_port(inst, type, __func__);
+-	if (port < 0) {
++	if ((unsigned int)port >= MAX_PORT) {
+ 		rc = -EINVAL;
+ 		goto exit;
+ 	}
+diff --git a/tree/driver/vidc/src/msm_vidc_control.c b/tree/driver/vidc/src/msm_vidc_control.c
+index 1db2dfd..0274537 100644
+--- a/tree/driver/vidc/src/msm_vidc_control.c
++++ b/tree/driver/vidc/src/msm_vidc_control.c
+@@ -19,6 +19,11 @@
+ 		(a) = 0;             \
+ }
+ 
++static inline bool is_valid_cap_id(u32 cap_id)
++{
++	return cap_id < INST_CAP_MAX;
++}
++
+ static bool is_priv_ctrl(u32 id)
+ {
+ 	bool private = false;
+@@ -173,6 +178,9 @@ static int msm_vidc_packetize_control(struct msm_vidc_inst *inst,
+ 	int rc = 0;
+ 	u64 payload = 0;
+ 
++	if (!is_valid_cap_id(cap_id))
++		return -EINVAL;
++
+ 	if (payload_size == sizeof(u32))
+ 		payload = *(u32 *)hfi_val;
+ 	else if (payload_size == sizeof(u64))
+@@ -283,6 +291,9 @@ static bool is_parent_available(struct msm_vidc_inst* inst,
+ 	int i = 0;
+ 	u32 cap_parent;
+ 
++	if (!is_valid_cap_id(cap) || !is_valid_cap_id(check_parent))
++		return false;
++
+ 	while (i < MAX_CAP_PARENTS &&
+ 		inst->capabilities->cap[cap].parents[i]) {
+ 		cap_parent = inst->capabilities->cap[cap].parents[i];
+@@ -301,7 +312,7 @@ static bool is_parent_available(struct msm_vidc_inst* inst,
+ int msm_vidc_update_cap_value(struct msm_vidc_inst *inst, u32 cap,
+ 	s32 adjusted_val, const char *func)
+ {
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -384,6 +395,9 @@ static int msm_vidc_adjust_property(struct msm_vidc_inst *inst,
+ 	int rc = 0;
+ 	struct msm_vidc_inst_capability *capability;
+ 
++	if (!is_valid_cap_id(cap_id))
++		return -EINVAL;
++
+ 	capability = inst->capabilities;
+ 
+ 	/*
+@@ -422,6 +436,9 @@ static int msm_vidc_adjust_dynamic_property(struct msm_vidc_inst *inst,
+ 	struct msm_vidc_inst_capability *capability;
+ 	s32 prev_value;
+ 
++	if (!is_valid_cap_id(cap_id))
++		return -EINVAL;
++
+ 	capability = inst->capabilities;
+ 	/*
+ 	 * ctrl is NULL for children adjustment calls
+@@ -799,7 +816,7 @@ int msm_v4l2_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ 		__func__, inst->state, ctrl->name, ctrl->id, ctrl->val);
+ 
+ 	cap_id = msm_vidc_get_cap_id(inst, ctrl->id);
+-	if (cap_id == INST_CAP_NONE) {
++	if (cap_id == INST_CAP_NONE || !is_valid_cap_id(cap_id)) {
+ 		i_vpr_e(inst, "%s: could not find cap_id for ctrl %s\n",
+ 			__func__, ctrl->name);
+ 		return -EINVAL;
+@@ -1787,7 +1804,7 @@ int msm_vidc_adjust_dynamic_layer_bitrate(void *instance, struct v4l2_ctrl *ctrl
+ 	}
+ 
+ 	client_set_cap_id = msm_vidc_get_cap_id(inst, ctrl->id);
+-	if (client_set_cap_id == INST_CAP_NONE) {
++	if (client_set_cap_id == INST_CAP_NONE || !is_valid_cap_id(client_set_cap_id)) {
+ 		i_vpr_e(inst, "%s: could not find cap_id for ctrl %s\n",
+ 			__func__, ctrl->name);
+ 		return -EINVAL;
+@@ -2559,7 +2576,7 @@ int msm_vidc_set_header_mode(void *instance,
+ 	u32 hfi_value = 0;
+ 	struct msm_vidc_inst_capability *capability;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -2627,7 +2644,7 @@ int msm_vidc_set_constant_quality(void *instance,
+ 	u32 hfi_value = 0;
+ 	s32 rc_type = -1;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -2657,7 +2674,7 @@ int msm_vidc_set_vbr_related_properties(void *instance,
+ 	u32 hfi_value = 0;
+ 	s32 rc_type = -1;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -2687,7 +2704,7 @@ int msm_vidc_set_cbr_related_properties(void *instance,
+ 	u32 hfi_value = 0;
+ 	s32 rc_type = -1;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -2717,7 +2734,7 @@ int msm_vidc_set_use_and_mark_ltr(void *instance,
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 	u32 hfi_value = 0;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -2978,7 +2995,7 @@ int msm_vidc_set_chroma_qp_index_offset(void *instance,
+ 	u32 hfi_value = 0, chroma_qp_offset_mode = 0, chroma_qp = 0;
+ 	u32 offset = 12;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3222,7 +3239,7 @@ int msm_vidc_set_dynamic_layer_bitrate(void *instance,
+ 	u32 hfi_value = 0;
+ 	s32 rc_type = -1;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3282,7 +3299,7 @@ int msm_vidc_set_session_priority(void *instance,
+ 	u32 hfi_value = 0;
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3369,7 +3386,7 @@ int msm_vidc_set_blur_resolution(void *instance,
+ 	s32 blur_type = -1;
+ 	u32 hfi_value, blur_width, blur_height;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3412,7 +3429,7 @@ int msm_vidc_set_blur_resolution(void *instance,
+ 	return rc;
+ }
+ 
+-static msm_venc_set_csc_coeff(struct msm_vidc_inst *inst,
++static int msm_venc_set_csc_coeff(struct msm_vidc_inst *inst,
+ 	const char *prop_name, u32 hfi_id, void *payload,
+ 	u32 payload_size, u32 row_count, u32 column_count)
+ {
+@@ -3448,7 +3465,7 @@ int msm_vidc_set_csc_custom_matrix(void *instance,
+ 	s32 csc_bias_payload[MAX_BIAS_COEFFS + 2];
+ 	s32 csc_limit_payload[MAX_LIMIT_COEFFS + 2];
+ 
+-	if (!inst || !inst->capabilities || !inst->core) {
++	if (!inst || !inst->capabilities || !inst->core || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3538,7 +3555,7 @@ int msm_vidc_set_level(void *instance,
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 	u32 hfi_value = 0;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3562,7 +3579,7 @@ int msm_vidc_set_q16(void *instance,
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 	u32 hfi_value = 0;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3584,7 +3601,7 @@ int msm_vidc_set_u32(void *instance,
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 	u32 hfi_value;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3636,7 +3653,7 @@ int msm_vidc_set_s32(void *instance,
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 	s32 hfi_value = 0;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3665,6 +3682,8 @@ int msm_vidc_set_v4l2_properties(struct msm_vidc_inst *inst)
+ 
+ 	list_for_each_entry_safe(curr_node, tmp_node,
+ 			&inst->firmware.list, list) {
++		if (!is_valid_cap_id(curr_node->cap_id))
++			continue;
+ 
+ 		/*  cap_id's like PIX_FMT etc may not have set functions */
+ 		if (!capability->cap[curr_node->cap_id].set)
+@@ -3690,6 +3709,9 @@ int msm_vidc_v4l2_menu_to_hfi(struct msm_vidc_inst *inst,
+ {
+ 	struct msm_vidc_inst_capability *capability = inst->capabilities;
+ 
++	if (!capability || !is_valid_cap_id(cap_id))
++		return -EINVAL;
++
+ 	switch (capability->cap[cap_id].v4l2_id) {
+ 	case V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE:
+ 		switch (capability->cap[cap_id].value) {
+@@ -3724,6 +3746,9 @@ int msm_vidc_v4l2_to_hfi_enum(struct msm_vidc_inst *inst,
+ {
+ 	struct msm_vidc_inst_capability *capability = inst->capabilities;
+ 
++	if (!capability || !is_valid_cap_id(cap_id))
++		return -EINVAL;
++
+ 	switch (capability->cap[cap_id].v4l2_id) {
+ 	case V4L2_CID_MPEG_VIDEO_BITRATE_MODE:
+ 		*value = inst->hfi_rc_type;
+@@ -3835,7 +3860,7 @@ int msm_vidc_set_stage(void *instance,
+ 	struct msm_vidc_core *core;
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 
+-	if (!inst || !inst->capabilities || !inst->core) {
++	if (!inst || !inst->capabilities || !inst->core || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3865,7 +3890,7 @@ int msm_vidc_set_pipe(void *instance,
+ 	struct msm_vidc_core *core;
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 
+-	if (!inst || !inst->capabilities || !inst->core) {
++	if (!inst || !inst->capabilities || !inst->core || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+@@ -3894,7 +3919,7 @@ int msm_vidc_set_vui_timing_info(void *instance,
+ 	struct msm_vidc_inst *inst = (struct msm_vidc_inst *)instance;
+ 	u32 hfi_value;
+ 
+-	if (!inst || !inst->capabilities) {
++	if (!inst || !inst->capabilities || !is_valid_cap_id(cap_id)) {
+ 		d_vpr_e("%s: invalid params\n", __func__);
+ 		return -EINVAL;
+ 	}
+diff --git a/tree/driver/vidc/src/msm_vidc_debug.c b/tree/driver/vidc/src/msm_vidc_debug.c
+index 6d3951a..32469f1 100644
+--- a/tree/driver/vidc/src/msm_vidc_debug.c
++++ b/tree/driver/vidc/src/msm_vidc_debug.c
+@@ -339,7 +339,7 @@ static const struct file_operations stability_fops = {
+ 	.write = trigger_stability_write,
+ };
+ 
+-struct dentry* msm_vidc_debugfs_init_drv()
++struct dentry* msm_vidc_debugfs_init_drv(void)
+ {
+ 	struct dentry *dir = NULL;
+ 
+@@ -488,9 +488,9 @@ static ssize_t inst_info_read(struct file *file, char __user *buf,
+ 			"type: %s\n", i == INPUT_PORT ?
+ 			"Output" : "Capture");
+ 		cur += write_str(cur, end - cur, "count: %u\n",
+-				inst->vb2q[i].num_buffers);
++				vb2_get_num_buffers(&inst->vb2q[i]));
+ 
+-		for (j = 0; j < f->fmt.pix_mp.num_planes; j++)
++		for (j = 0; j < min_t(u32, f->fmt.pix_mp.num_planes, VIDEO_MAX_PLANES); j++)
+ 			cur += write_str(cur, end - cur,
+ 				"size for plane %d: %u\n",
+ 				j, f->fmt.pix_mp.plane_fmt[j].sizeimage);
+diff --git a/tree/driver/vidc/src/msm_vidc_driver.c b/tree/driver/vidc/src/msm_vidc_driver.c
+index 4860c2f..97734d2 100644
+--- a/tree/driver/vidc/src/msm_vidc_driver.c
++++ b/tree/driver/vidc/src/msm_vidc_driver.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/iommu.h>
++#include <linux/vmalloc.h>
+ #include <linux/workqueue.h>
+ #include <media/v4l2_vidc_extensions.h>
+ #include "msm_media_info.h"
+@@ -209,7 +210,7 @@ const char *cap_name(enum msm_vidc_inst_capability_type cap)
+ {
+ 	const char *name = "UNKNOWN CAP";
+ 
+-	if (cap > ARRAY_SIZE(cap_name_arr))
++	if ((unsigned int)cap >= ARRAY_SIZE(cap_name_arr))
+ 		goto exit;
+ 
+ 	if (cap_name_arr[cap].cap != cap)
+@@ -246,14 +247,15 @@ static const struct msm_vidc_buf_type_name buf_type_name_arr[] = {
+ const char *buf_name(enum msm_vidc_buffer_type type)
+ {
+ 	const char *name = "UNKNOWN BUF";
++	unsigned int idx = (unsigned int)type - 1;
+ 
+-	if (!type || type > ARRAY_SIZE(buf_type_name_arr))
++	if (idx >= ARRAY_SIZE(buf_type_name_arr))
+ 		goto exit;
+ 
+-	if (buf_type_name_arr[type - 1].type != type)
++	if (buf_type_name_arr[idx].type != type)
+ 		goto exit;
+ 
+-	name = buf_type_name_arr[type - 1].name;
++	name = buf_type_name_arr[idx].name;
+ 
+ exit:
+ 	return name;
+@@ -276,7 +278,7 @@ const char *allow_name(enum msm_vidc_allow allow)
+ {
+ 	const char *name = "UNKNOWN";
+ 
+-	if (allow > ARRAY_SIZE(inst_allow_name_arr))
++	if ((unsigned int)allow >= ARRAY_SIZE(inst_allow_name_arr))
+ 		goto exit;
+ 
+ 	if (inst_allow_name_arr[allow].allow != allow)
+@@ -311,14 +313,15 @@ static const struct msm_vidc_inst_state_name inst_state_name_arr[] = {
+ const char *state_name(enum msm_vidc_inst_state state)
+ {
+ 	const char *name = "UNKNOWN STATE";
++	unsigned int idx = (unsigned int)state - 1;
+ 
+-	if (!state || state > ARRAY_SIZE(inst_state_name_arr))
++	if (idx >= ARRAY_SIZE(inst_state_name_arr))
+ 		goto exit;
+ 
+-	if (inst_state_name_arr[state - 1].state != state)
++	if (inst_state_name_arr[idx].state != state)
+ 		goto exit;
+ 
+-	name = inst_state_name_arr[state - 1].name;
++	name = inst_state_name_arr[idx].name;
+ 
+ exit:
+ 	return name;
+@@ -339,7 +342,7 @@ const char *core_state_name(enum msm_vidc_core_state state)
+ {
+ 	const char *name = "UNKNOWN STATE";
+ 
+-	if (state >= ARRAY_SIZE(core_state_name_arr))
++	if ((unsigned int)state >= ARRAY_SIZE(core_state_name_arr))
+ 		goto exit;
+ 
+ 	if (core_state_name_arr[state].state != state)
+@@ -3935,6 +3938,32 @@ int msm_vidc_vb2_buffer_done(struct msm_vidc_inst *inst,
+ 	return 0;
+ }
+ 
++/*
++ * tapas: 6.18's v4l2_fh_add() and v4l2_fh_del() take the struct file as well and use it for
++ * one assignment each -- filp->private_data = fh on add, NULL on del -- which this driver
++ * already does in msm_v4l2_open() / msm_v4l2_close(). Neither call site here has the file,
++ * so these do what the two helpers do, less that assignment.
++ */
++static void msm_vidc_fh_add(struct v4l2_fh *fh)
++{
++	unsigned long flags;
++
++	v4l2_prio_open(fh->vdev->prio, &fh->prio);
++	spin_lock_irqsave(&fh->vdev->fh_lock, flags);
++	list_add(&fh->list, &fh->vdev->fh_list);
++	spin_unlock_irqrestore(&fh->vdev->fh_lock, flags);
++}
++
++static void msm_vidc_fh_del(struct v4l2_fh *fh)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&fh->vdev->fh_lock, flags);
++	list_del_init(&fh->list);
++	spin_unlock_irqrestore(&fh->vdev->fh_lock, flags);
++	v4l2_prio_close(fh->vdev->prio, fh->prio);
++}
++
+ int msm_vidc_event_queue_init(struct msm_vidc_inst *inst)
+ {
+ 	int rc = 0;
+@@ -3955,7 +3984,7 @@ int msm_vidc_event_queue_init(struct msm_vidc_inst *inst)
+ 		return -EINVAL;
+ 
+ 	v4l2_fh_init(&inst->event_handler, &core->vdev[index].vdev);
+-	v4l2_fh_add(&inst->event_handler);
++	msm_vidc_fh_add(&inst->event_handler);
+ 
+ 	return rc;
+ }
+@@ -3975,7 +4004,7 @@ int msm_vidc_event_queue_deinit(struct msm_vidc_inst *inst)
+ 		return 0;
+ 	}
+ 
+-	v4l2_fh_del(&inst->event_handler);
++	msm_vidc_fh_del(&inst->event_handler);
+ 	v4l2_fh_exit(&inst->event_handler);
+ 
+ 	return rc;
+@@ -4497,7 +4526,7 @@ static void update_inst_capability(struct msm_platform_inst_capability *in,
+ 			__func__, in, capability);
+ 		return;
+ 	}
+-	if (in->cap < INST_CAP_MAX) {
++	if ((unsigned int)in->cap < INST_CAP_MAX) {
+ 		capability->cap[in->cap].cap = in->cap;
+ 		capability->cap[in->cap].min = in->min;
+ 		capability->cap[in->cap].max = in->max;
+@@ -4923,8 +4952,11 @@ void msm_vidc_print_core_info(struct msm_vidc_core *core)
+ 	}
+ 
+ 	core_lock(core, __func__);
+-	list_for_each_entry(inst, &core->instances, list)
++	list_for_each_entry(inst, &core->instances, list) {
++		if (num_instances >= ARRAY_SIZE(instances))
++			break;
+ 		instances[num_instances++] = inst;
++	}
+ 	core_unlock(core, __func__);
+ 
+ 	while (num_instances--) {
+diff --git a/tree/driver/vidc/src/msm_vidc_dt.c b/tree/driver/vidc/src/msm_vidc_dt.c
+index 1430d8f..14e29e3 100644
+--- a/tree/driver/vidc/src/msm_vidc_dt.c
++++ b/tree/driver/vidc/src/msm_vidc_dt.c
+@@ -5,7 +5,7 @@
+  */
+ 
+ #include <linux/iommu.h>
+-#include <linux/dma-iommu.h>
++/* tapas: linux/dma-iommu.h is gone since 6.2; iommu.h and dma-mapping.h have what is used */
+ #include <linux/of.h>
+ #include <linux/sort.h>
+ #include <linux/of_address.h>
+@@ -517,7 +517,7 @@ static int msm_vidc_load_regulator_table(struct msm_vidc_core *core)
+ 			d_vpr_e("Failed to alloc memory for regulator name\n");
+ 			goto err_reg_name_alloc;
+ 		}
+-		strlcpy(rinfo->name, domains_property->name,
++		strscpy(rinfo->name, domains_property->name,
+ 			(supply - domains_property->name) + 1);
+ 
+ 		rinfo->has_hw_power_collapse = of_property_read_bool(
+@@ -541,7 +541,8 @@ err_reg_tbl_alloc:
+ 
+ static int msm_vidc_load_clock_table(struct msm_vidc_core *core)
+ {
+-	int rc = 0, num_clocks = 0, c = 0;
++	int rc = 0, num_clocks = 0;
++	u32 count = 0, c = 0;
+ 	struct platform_device *pdev = core->pdev;
+ 	struct msm_vidc_dt *dt = core->dt;
+ 	int *clock_ids = NULL;
+@@ -556,8 +557,9 @@ static int msm_vidc_load_clock_table(struct msm_vidc_core *core)
+ 		rc = 0;
+ 		goto err_load_clk_table_fail;
+ 	}
++	count = (u32)num_clocks;
+ 
+-	clock_ids = devm_kzalloc(&pdev->dev, num_clocks *
++	clock_ids = devm_kcalloc(&pdev->dev, count,
+ 			sizeof(*clock_ids), GFP_KERNEL);
+ 	if (!clock_ids) {
+ 		d_vpr_e("No memory to read clock ids\n");
+@@ -567,13 +569,13 @@ static int msm_vidc_load_clock_table(struct msm_vidc_core *core)
+ 
+ 	rc = of_property_read_u32_array(pdev->dev.of_node,
+ 				"clock-ids", clock_ids,
+-				num_clocks);
++				count);
+ 	if (rc) {
+ 		d_vpr_e("Failed to read clock ids: %d\n", rc);
+ 		goto err_load_clk_prop_fail;
+ 	}
+ 
+-	clock_props = devm_kzalloc(&pdev->dev, num_clocks *
++	clock_props = devm_kcalloc(&pdev->dev, count,
+ 			sizeof(*clock_props), GFP_KERNEL);
+ 	if (!clock_props) {
+ 		d_vpr_e("No memory to read clock properties\n");
+@@ -583,24 +585,24 @@ static int msm_vidc_load_clock_table(struct msm_vidc_core *core)
+ 
+ 	rc = of_property_read_u32_array(pdev->dev.of_node,
+ 				"qcom,clock-configs", clock_props,
+-				num_clocks);
++				count);
+ 	if (rc) {
+ 		d_vpr_e("Failed to read clock properties: %d\n", rc);
+ 		goto err_load_clk_prop_fail;
+ 	}
+ 
+-	clocks->clock_tbl = devm_kzalloc(&pdev->dev, sizeof(*clocks->clock_tbl)
+-			* num_clocks, GFP_KERNEL);
++	clocks->clock_tbl = devm_kcalloc(&pdev->dev, count,
++			sizeof(*clocks->clock_tbl), GFP_KERNEL);
+ 	if (!clocks->clock_tbl) {
+ 		d_vpr_e("Failed to allocate memory for clock tbl\n");
+ 		rc = -ENOMEM;
+ 		goto err_load_clk_prop_fail;
+ 	}
+ 
+-	clocks->count = num_clocks;
+-	d_vpr_h("Found %d clocks\n", num_clocks);
++	clocks->count = count;
++	d_vpr_h("Found %u clocks\n", count);
+ 
+-	for (c = 0; c < num_clocks; ++c) {
++	for (c = 0; c < count; ++c) {
+ 		struct clock_info *vc = &dt->clock_set.clock_tbl[c];
+ 
+ 		of_property_read_string_index(pdev->dev.of_node,
+@@ -692,8 +694,7 @@ static int msm_vidc_read_resources_from_dt(struct platform_device *pdev)
+ 	d_vpr_h("%s: register base %pa, size %#x\n",
+ 		__func__, &dt->register_base, dt->register_size);
+ 
+-	kres = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
+-	dt->irq = kres ? kres->start : -1;
++	dt->irq = platform_get_irq(pdev, 0);
+ 	d_vpr_h("%s: irq %d\n", __func__, dt->irq);
+ 
+ 	rc = msm_vidc_load_fw_name(core);
+@@ -783,7 +784,7 @@ static int msm_vidc_setup_context_bank(struct msm_vidc_core *core,
+ 	}
+ 	cb->dev = dev;
+ 
+-	bus = cb->dev->bus;
++	bus = (struct bus_type *)cb->dev->bus;	/* tapas: const since 6.4 */
+ 	if (IS_ERR_OR_NULL(bus)) {
+ 		d_vpr_e("%s: failed to get bus type\n", __func__);
+ 		rc = PTR_ERR(bus) ? PTR_ERR(bus) : -ENODEV;
+@@ -801,7 +802,9 @@ static int msm_vidc_setup_context_bank(struct msm_vidc_core *core,
+ 	 * When memory is fragmented, below configuration increases the
+ 	 * possibility to get a mapping for buffer in the configured CB.
+ 	 */
+-	iommu_dma_enable_best_fit_algo(cb->dev);
++	/* tapas: dropped from 5.15 on, as in the 6.12 drivers (the IOMMU-DMA layer has no such
++	 * allocator policy any more); the default IOVA allocator does the job
++	 */
+ 
+ 	/*
+ 	 * configure device segment size and segment boundary to ensure
+diff --git a/tree/driver/vidc/src/msm_vidc_memory.c b/tree/driver/vidc/src/msm_vidc_memory.c
+index fd810c7..5419342 100644
+--- a/tree/driver/vidc/src/msm_vidc_memory.c
++++ b/tree/driver/vidc/src/msm_vidc_memory.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/dma-buf.h>
++#include <linux/vmalloc.h>
+ #include <linux/dma-heap.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/qcom-dma-mapping.h>
+@@ -38,7 +39,7 @@ struct context_bank_info *get_context_bank(struct msm_vidc_core *core,
+ 		{MSM_VIDC_SECURE_BITSTREAM,     "venus_sec_bitstream"  },
+ 	};
+ 
+-	if (!region || region > ARRAY_SIZE(buf_region_name))
++	if (!region || (unsigned int)region >= ARRAY_SIZE(buf_region_name))
+ 		goto exit;
+ 
+ 	if (buf_region_name[region].region != region)
+@@ -244,9 +245,9 @@ int msm_vidc_memory_map(struct msm_vidc_core *core, struct msm_vidc_map *map)
+ 	attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+ 	if (core->dt->sys_cache_present)
+ 		attach->dma_map_attrs |=
+-			DMA_ATTR_IOMMU_USE_UPSTREAM_HINT;
++			0UL /* tapas: no such attribute since 6.2, as in the 6.12 driver */;
+ 
+-	table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
++	table = dma_buf_map_attachment_unlocked(attach, DMA_BIDIRECTIONAL);
+ 	if (IS_ERR_OR_NULL(table)) {
+ 		rc = PTR_ERR(table) ? PTR_ERR(table) : -ENOMEM;
+ 		d_vpr_e("Failed to map table\n");
+diff --git a/tree/driver/vidc/src/msm_vidc_probe.c b/tree/driver/vidc/src/msm_vidc_probe.c
+index 0a3e37f..c789e51 100644
+--- a/tree/driver/vidc/src/msm_vidc_probe.c
++++ b/tree/driver/vidc/src/msm_vidc_probe.c
+@@ -320,18 +320,18 @@ exit:
+ 	return rc;
+ }
+ 
+-static int msm_vidc_remove(struct platform_device* pdev)
++static void msm_vidc_remove(struct platform_device* pdev)
+ {
+ 	struct msm_vidc_core* core;
+ 
+ 	if (!pdev) {
+ 		d_vpr_e("%s: invalid input %pK", __func__, pdev);
+-		return -EINVAL;
++		return;
+ 	}
+ 	core = dev_get_drvdata(&pdev->dev);
+ 	if (!core) {
+ 		d_vpr_e("%s: invalid core", __func__);
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	d_vpr_h("%s()\n", __func__);
+@@ -361,8 +361,6 @@ static int msm_vidc_remove(struct platform_device* pdev)
+ 	debugfs_remove_recursive(core->debugfs_parent);
+ 	msm_vidc_vmem_free((void **)&core);
+ 	g_core = NULL;
+-
+-	return 0;
+ }
+ 
+ static int msm_vidc_probe_video_device(struct platform_device *pdev)
+@@ -682,5 +680,6 @@ static void __exit msm_vidc_exit(void)
+ module_init(msm_vidc_init);
+ module_exit(msm_vidc_exit);
+ 
++MODULE_IMPORT_NS("DMA_BUF");
+ MODULE_SOFTDEP("pre: subsys-pil-tz msm-mmrm");
+ MODULE_LICENSE("GPL v2");
+diff --git a/tree/driver/vidc/src/msm_vidc_v4l2.c b/tree/driver/vidc/src/msm_vidc_v4l2.c
+index fa978ee..a2dd500 100644
+--- a/tree/driver/vidc/src/msm_vidc_v4l2.c
++++ b/tree/driver/vidc/src/msm_vidc_v4l2.c
+@@ -45,7 +45,7 @@ int msm_v4l2_open(struct file *filp)
+ 		trace_msm_v4l2_vidc_open("END", NULL);
+ 		return -ENOMEM;
+ 	}
+-	clear_bit(V4L2_FL_USES_V4L2_FH, &vdev->flags);
++	/* tapas: keep V4L2_FL_USES_V4L2_FH set; 6.18 v4l2_open() fails with -ENODEV if cleared */
+ 	filp->private_data = &(inst->event_handler);
+ 	trace_msm_v4l2_vidc_open("END", inst);
+ 	return 0;
+@@ -353,6 +353,112 @@ unlock:
+ 	return rc;
+ }
+ 
++static int msm_v4l2_access_ext_ctrls(struct file *filp, void *fh,
++					struct v4l2_ext_controls *a, bool write)
++{
++	struct msm_vidc_inst *inst = get_vidc_inst(filp, fh);
++	int rc = 0;
++	u32 i;
++
++	if (!a || (a->count && !a->controls))
++		return -EINVAL;
++
++	inst = get_inst_ref(g_core, inst);
++	if (!inst) {
++		d_vpr_e("%s: invalid instance\n", __func__);
++		return -EINVAL;
++	}
++
++	inst_lock(inst, __func__);
++	if (!inst->ctrl_handler.lock) {
++		rc = -EINVAL;
++		goto unlock;
++	}
++	if (write && is_session_error(inst)) {
++		i_vpr_e(inst, "%s: inst in error state\n", __func__);
++		rc = -EBUSY;
++		goto unlock;
++	}
++	if (!a->count) {
++		rc = 0;
++		goto unlock;
++	}
++	if (!write && (a->which == V4L2_CTRL_WHICH_DEF_VAL ||
++		       a->which == V4L2_CTRL_WHICH_MIN_VAL ||
++		       a->which == V4L2_CTRL_WHICH_MAX_VAL)) {
++		struct video_device *vfd = video_devdata(filp);
++
++		rc = v4l2_g_ext_ctrls(&inst->ctrl_handler, vfd,
++			vfd && vfd->v4l2_dev ? vfd->v4l2_dev->mdev : NULL, a);
++		goto unlock;
++	}
++	for (i = 0; i < a->count; i++) {
++		struct v4l2_control ctrl = {
++			.id = a->controls[i].id,
++			.value = a->controls[i].value,
++		};
++
++		rc = write ? msm_vidc_s_ctrl((void *)inst, &ctrl) :
++			     msm_vidc_g_ctrl((void *)inst, &ctrl);
++		if (rc) {
++			a->error_idx = i;
++			break;
++		}
++		if (!write)
++			a->controls[i].value64 = 0;
++		a->controls[i].value = ctrl.value;
++	}
++
++unlock:
++	inst_unlock(inst, __func__);
++	put_inst(inst);
++
++	return rc;
++}
++
++int msm_v4l2_s_ext_ctrls(struct file *filp, void *fh,
++				struct v4l2_ext_controls *a)
++{
++	return msm_v4l2_access_ext_ctrls(filp, fh, a, true);
++}
++
++int msm_v4l2_g_ext_ctrls(struct file *filp, void *fh,
++				struct v4l2_ext_controls *a)
++{
++	return msm_v4l2_access_ext_ctrls(filp, fh, a, false);
++}
++
++int msm_v4l2_try_ext_ctrls(struct file *filp, void *fh,
++				struct v4l2_ext_controls *a)
++{
++	struct msm_vidc_inst *inst = get_vidc_inst(filp, fh);
++	struct video_device *vfd = video_devdata(filp);
++	int rc = 0;
++
++	if (!a)
++		return -EINVAL;
++
++	inst = get_inst_ref(g_core, inst);
++	if (!inst) {
++		d_vpr_e("%s: invalid instance\n", __func__);
++		return -EINVAL;
++	}
++
++	inst_lock(inst, __func__);
++	if (!inst->ctrl_handler.lock) {
++		rc = -EINVAL;
++		goto unlock;
++	}
++	rc = v4l2_try_ext_ctrls(&inst->ctrl_handler, vfd,
++		vfd && vfd->v4l2_dev ? vfd->v4l2_dev->mdev : NULL, a);
++
++unlock:
++	inst_unlock(inst, __func__);
++	put_inst(inst);
++
++	return rc;
++}
++
+ int msm_v4l2_reqbufs(struct file *filp, void *fh,
+ 				struct v4l2_requestbuffers *b)
+ {
+@@ -669,6 +775,41 @@ unlock:
+ 	return rc;
+ }
+ 
++int msm_v4l2_query_ext_ctrl(struct file *filp, void *fh,
++	struct v4l2_query_ext_ctrl *qec)
++{
++	struct msm_vidc_inst *inst = get_vidc_inst(filp, fh);
++	int rc = 0;
++
++	if (!qec)
++		return -EINVAL;
++
++	inst = get_inst_ref(g_core, inst);
++	if (!inst) {
++		d_vpr_e("%s: invalid instance\n", __func__);
++		return -EINVAL;
++	}
++
++	inst_lock(inst, __func__);
++	if (!inst->ctrl_handler.lock) {
++		rc = -EINVAL;
++		goto unlock;
++	}
++	rc = v4l2_query_ext_ctrl(&inst->ctrl_handler, qec);
++	if (!rc) {
++		if (!qec->elems)
++			qec->elems = 1;
++		if (!qec->elem_size)
++			qec->elem_size = sizeof(s32);
++	}
++
++unlock:
++	inst_unlock(inst, __func__);
++	put_inst(inst);
++
++	return rc;
++}
++
+ int msm_v4l2_querymenu(struct file *filp, void *fh,
+ 	struct v4l2_querymenu *qmenu)
+ {
+diff --git a/tree/driver/vidc/src/venus_hfi.c b/tree/driver/vidc/src/venus_hfi.c
+index 0b16747..8a0d4cf 100644
+--- a/tree/driver/vidc/src/venus_hfi.c
++++ b/tree/driver/vidc/src/venus_hfi.c
+@@ -1530,7 +1530,7 @@ static int __register_mmrm(struct msm_vidc_core *core)
+ 		desc.client_type = MMRM_CLIENT_CLOCK;
+ 		desc.client_info.desc.client_domain = MMRM_CLIENT_DOMAIN_VIDEO;
+ 		desc.client_info.desc.client_id = cl->clk_id;
+-		strlcpy(name, cl->name, sizeof(desc.client_info.desc.name));
++		strscpy(name, cl->name, sizeof(desc.client_info.desc.name));
+ 		desc.client_info.desc.clk = cl->clk;
+ 		desc.priority = MMRM_CLIENT_PRIOR_LOW;
+ 		desc.pvt_data = notifier_data.pvt_data;
+@@ -2385,7 +2385,7 @@ int venus_hfi_interface_queues_init(struct msm_vidc_core *core)
+ 			core->iface_q_table.align_virtual_addr;
+ 	q_tbl_hdr->qtbl_version = 0;
+ 	q_tbl_hdr->device_addr = (void *)core;
+-	strlcpy(q_tbl_hdr->name, "msm_v4l2_vidc", sizeof(q_tbl_hdr->name));
++	strscpy(q_tbl_hdr->name, "msm_v4l2_vidc", sizeof(q_tbl_hdr->name));
+ 	q_tbl_hdr->qtbl_size = VIDC_IFACEQ_TABLE_SIZE;
+ 	q_tbl_hdr->qtbl_qhdr0_offset = sizeof(struct hfi_queue_table_header);
+ 	q_tbl_hdr->qtbl_qhdr_size = sizeof(struct hfi_queue_header);
+diff --git a/tree/driver/vidc/src/venus_hfi_response.c b/tree/driver/vidc/src/venus_hfi_response.c
+index 2dbd7a9..f983daa 100644
+--- a/tree/driver/vidc/src/venus_hfi_response.c
++++ b/tree/driver/vidc/src/venus_hfi_response.c
+@@ -1151,13 +1151,27 @@ static int handle_release_output_buffer(struct msm_vidc_inst *inst,
+ 	return rc;
+ }
+ 
++static int dispatch_session_buffer_array(struct msm_vidc_inst *inst,
++	struct hfi_buffer *buffer, u32 port,
++	const struct msm_vidc_hfi_buffer_handle *arr, u32 size)
++{
++	u32 i;
++
++	for (i = 0; i < size; i++) {
++		if (arr[i].type == buffer->type)
++			return arr[i].handle(inst, buffer);
++	}
++
++	i_vpr_e(inst, "%s: port %u, unknown buffer type %#x\n", __func__,
++		port, buffer->type);
++	return -EINVAL;
++}
++
+ static int handle_session_buffer(struct msm_vidc_inst *inst,
+ 	struct hfi_packet *pkt)
+ {
+-	int i, rc = 0;
++	int rc = 0;
+ 	struct hfi_buffer *buffer;
+-	u32 hfi_handle_size = 0;
+-	const struct msm_vidc_hfi_buffer_handle *hfi_handle_arr = NULL;
+ 	static const struct msm_vidc_hfi_buffer_handle enc_input_hfi_handle[] = {
+ 		{HFI_BUFFER_METADATA,       handle_input_metadata_buffer      },
+ 		{HFI_BUFFER_RAW,            handle_input_buffer               },
+@@ -1214,47 +1228,23 @@ static int handle_session_buffer(struct msm_vidc_inst *inst,
+ 		return handle_release_output_buffer(inst, buffer, pkt->port);
+ 
+ 	if (is_encode_session(inst)) {
+-		if (pkt->port == HFI_PORT_RAW) {
+-			hfi_handle_size = ARRAY_SIZE(enc_input_hfi_handle);
+-			hfi_handle_arr = enc_input_hfi_handle;
+-		} else if (pkt->port == HFI_PORT_BITSTREAM) {
+-			hfi_handle_size = ARRAY_SIZE(enc_output_hfi_handle);
+-			hfi_handle_arr = enc_output_hfi_handle;
+-		}
++		if (pkt->port == HFI_PORT_RAW)
++			return dispatch_session_buffer_array(inst, buffer, pkt->port,
++				enc_input_hfi_handle, ARRAY_SIZE(enc_input_hfi_handle));
++		if (pkt->port == HFI_PORT_BITSTREAM)
++			return dispatch_session_buffer_array(inst, buffer, pkt->port,
++				enc_output_hfi_handle, ARRAY_SIZE(enc_output_hfi_handle));
+ 	} else if (is_decode_session(inst)) {
+-		if (pkt->port == HFI_PORT_BITSTREAM) {
+-			hfi_handle_size = ARRAY_SIZE(dec_input_hfi_handle);
+-			hfi_handle_arr = dec_input_hfi_handle;
+-		} else if (pkt->port == HFI_PORT_RAW) {
+-			hfi_handle_size = ARRAY_SIZE(dec_output_hfi_handle);
+-			hfi_handle_arr = dec_output_hfi_handle;
+-		}
+-	}
+-
+-	/* handle invalid session */
+-	if (!hfi_handle_arr || !hfi_handle_size) {
+-		i_vpr_e(inst, "%s: invalid session %d\n", __func__, inst->domain);
+-		return -EINVAL;
+-	}
+-
+-	/* handle session buffer */
+-	for (i = 0; i < hfi_handle_size; i++) {
+-		if (hfi_handle_arr[i].type == buffer->type) {
+-			rc = hfi_handle_arr[i].handle(inst, buffer);
+-			if (rc)
+-				return rc;
+-			break;
+-		}
++		if (pkt->port == HFI_PORT_BITSTREAM)
++			return dispatch_session_buffer_array(inst, buffer, pkt->port,
++				dec_input_hfi_handle, ARRAY_SIZE(dec_input_hfi_handle));
++		if (pkt->port == HFI_PORT_RAW)
++			return dispatch_session_buffer_array(inst, buffer, pkt->port,
++				dec_output_hfi_handle, ARRAY_SIZE(dec_output_hfi_handle));
+ 	}
+ 
+-	/* handle unknown buffer type */
+-	if (i == hfi_handle_size) {
+-		i_vpr_e(inst, "%s: port %u, unknown buffer type %#x\n", __func__,
+-			pkt->port, buffer->type);
+-		return -EINVAL;
+-	}
+-
+-	return rc;
++	i_vpr_e(inst, "%s: invalid session %d\n", __func__, inst->domain);
++	return -EINVAL;
+ }
+ 
+ static int handle_port_settings_change(struct msm_vidc_inst *inst,
+@@ -1354,12 +1344,13 @@ static int handle_dpb_list_property(struct msm_vidc_inst *inst,
+ {
+ 	u32 payload_size, num_words_in_payload;
+ 	u8 *payload_start;
+-	int i = 0;
++	u32 i = 0;
+ 
++	if (pkt->size < sizeof(struct hfi_packet))
++		return -EINVAL;
+ 	payload_size = pkt->size - sizeof(struct hfi_packet);
+-	num_words_in_payload = payload_size / 4;
+ 	payload_start = (u8 *)((u8 *)pkt + sizeof(struct hfi_packet));
+-	memset(inst->dpb_list_payload, 0, MAX_DPB_LIST_ARRAY_SIZE);
++	memset(inst->dpb_list_payload, 0, sizeof(inst->dpb_list_payload));
+ 
+ 	if (payload_size > MAX_DPB_LIST_PAYLOAD_SIZE) {
+ 		i_vpr_e(inst,
+@@ -1368,9 +1359,10 @@ static int handle_dpb_list_property(struct msm_vidc_inst *inst,
+ 		msm_vidc_change_inst_state(inst, MSM_VIDC_ERROR, __func__);
+ 		return -EINVAL;
+ 	}
++	num_words_in_payload = min_t(u32, payload_size / 4, MAX_DPB_LIST_ARRAY_SIZE);
+ 	memcpy(inst->dpb_list_payload, payload_start, payload_size);
+ 
+-	for (i = 0; (i + 3) < num_words_in_payload; i = i + 4) {
++	for (i = 0; (i + 3) < num_words_in_payload && (i + 3) < MAX_DPB_LIST_ARRAY_SIZE; i += 4) {
+ 		i_vpr_l(inst,
+ 			"%s: base addr %#x %#x, addr offset %#x, data offset %#x\n",
+ 			__func__, inst->dpb_list_payload[i], inst->dpb_list_payload[i + 1],
+-- 
+2.56.1
+

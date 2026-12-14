@@ -1,0 +1,39 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: dma-buf: import the khaje sync fence helpers
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/mm-drivers
+
+This patch records the local state of mm-drivers: the 1 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/sync_fence/src/qcom_sync_file.c b/tree/sync_fence/src/qcom_sync_file.c
+index b3ecf4e..890e4a6 100644
+--- a/tree/sync_fence/src/qcom_sync_file.c
++++ b/tree/sync_fence/src/qcom_sync_file.c
+@@ -111,7 +111,7 @@ static struct sync_device *spec_fence_init_locked(struct sync_device *obj, const
+ 	atomic_inc(&obj->device_available);
+ 
+ 	memset(obj->name, 0, NAME_LEN);
+-	strlcpy(obj->name, name, sizeof(obj->name));
++	strscpy(obj->name, name, sizeof(obj->name));
+ 
+ 	return obj;
+ }
+@@ -428,7 +428,7 @@ static int spec_sync_register_device(void)
+ {
+ 	int ret;
+ 
+-	sync_dev.dev_class = class_create(THIS_MODULE, CLASS_NAME);
++	sync_dev.dev_class = class_create(CLASS_NAME);
+ 	if (sync_dev.dev_class == NULL) {
+ 		pr_err("%s: class_create fail.\n", __func__);
+ 		goto res_err;
+-- 
+2.56.1
+

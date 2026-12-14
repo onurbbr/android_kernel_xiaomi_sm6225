@@ -1,0 +1,110 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: misc: import the khaje MMRM driver
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/mmrm-driver
+
+This patch records the local state of mmrm-driver: the 4 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/driver/src/mmrm_clk_rsrc_mgr_sw.c b/tree/driver/src/mmrm_clk_rsrc_mgr_sw.c
+index 6a8a59a..f44c0ca 100644
+--- a/tree/driver/src/mmrm_clk_rsrc_mgr_sw.c
++++ b/tree/driver/src/mmrm_clk_rsrc_mgr_sw.c
+@@ -250,7 +250,7 @@ static struct mmrm_client *mmrm_sw_clk_client_register(
+ 
+ 	/* copy the entries provided by client */
+ 	tbl_entry->client = clk_client;
+-	strlcpy(tbl_entry->name, clk_desc.name, MMRM_CLK_CLIENT_NAME_SIZE);
++	strscpy(tbl_entry->name, clk_desc.name, MMRM_CLK_CLIENT_NAME_SIZE);
+ 	tbl_entry->clk = clk_desc.clk;
+ 	tbl_entry->pri = priority;
+ 	tbl_entry->pvt_data = pvt_data;
+diff --git a/tree/driver/src/msm_mmrm.c b/tree/driver/src/msm_mmrm.c
+index d54c9ea..70671bd 100644
+--- a/tree/driver/src/msm_mmrm.c
++++ b/tree/driver/src/msm_mmrm.c
+@@ -523,7 +523,7 @@ err_exit:
+ 	return rc;
+ }
+ 
+-static int msm_mmrm_remove(struct platform_device *pdev)
++static void msm_mmrm_remove(struct platform_device *pdev)
+ {
+ 	int rc = 0;
+ 
+@@ -532,7 +532,7 @@ static int msm_mmrm_remove(struct platform_device *pdev)
+ 	drv_data = dev_get_drvdata(&pdev->dev);
+ 	if (!drv_data) {
+ 		d_mpr_e("%s: null driver data\n", __func__);
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	if (drv_data->is_clk_scaling_supported) {
+@@ -545,11 +545,11 @@ static int msm_mmrm_remove(struct platform_device *pdev)
+ 	dev_set_drvdata(&pdev->dev, NULL);
+ 	RESET_DRV_DATA(drv_data);
+ 
+-	return rc;
++	return;
+ 
+ err_exit:
+ 	d_mpr_e("%s: error = %d\n", __func__, rc);
+-	return rc;
++	return;
+ }
+ 
+ static const struct of_device_id msm_mmrm_dt_match[] = {
+diff --git a/tree/test/mmrm_test.c b/tree/test/mmrm_test.c
+index cd8f9ab..3ef93cc 100644
+--- a/tree/test/mmrm_test.c
++++ b/tree/test/mmrm_test.c
+@@ -221,7 +221,7 @@ err_read:
+ 	return 0;
+ }
+ 
+-int mmrm_test_remove(struct platform_device *pdev) {
++void mmrm_test_remove(struct platform_device *pdev) {
+ 	int rc = 0;
+ 
+ 	if (!pdev) {
+@@ -244,7 +244,7 @@ int mmrm_test_remove(struct platform_device *pdev) {
+ 	test_drv_data = (void *) -EPROBE_DEFER;
+ 
+ err_exit:
+-	return rc;
++	return;
+ }
+ 
+ static const struct of_device_id mmrm_test_dt_match[] = {
+diff --git a/tree/test/mmrm_test_internal.c b/tree/test/mmrm_test_internal.c
+index 09c32ff..88fc3a2 100644
+--- a/tree/test/mmrm_test_internal.c
++++ b/tree/test/mmrm_test_internal.c
+@@ -182,7 +182,7 @@ void test_mmrm_client(struct platform_device *pdev, int count)
+ 		clk_desc = &desc.client_info.desc;
+ 		clk_desc->client_domain = p_clk_res->domain;
+ 		clk_desc->client_id = p_clk_res->id;
+-		strlcpy((char *)clk_desc->name, p_clk_res->name, sizeof(clk_desc->name));
++		strscpy((char *)clk_desc->name, p_clk_res->name, sizeof(clk_desc->name));
+ 
+ 		// Get clk
+ 		clk = clk_get(&pdev->dev, (const char *)&desc.client_info.desc.name);
+@@ -1217,7 +1217,7 @@ int test_mmrm_testcase_client_register(struct platform_device *pdev,
+ 
+ 	desc.client_info.desc.client_domain = pcase->client_domain;
+ 	desc.client_info.desc.client_id = pcase->client_id;
+-	strlcpy((char *)(desc.client_info.desc.name), pcase->name,
++	strscpy((char *)(desc.client_info.desc.name), pcase->name,
+ 						MMRM_CLK_CLIENT_NAME_SIZE);
+ 
+ 	// Get clk
+-- 
+2.56.1
+

@@ -1,0 +1,1967 @@
+From 969da8d0dc7bf7d9597abd765b99ee17397d3546 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 00:33:19 +0300
+Subject: techpacks: port the vendor IPA stack to 6.18
+
+The SM6225 keeps its data path in IPA firmware: the device tree has an
+ipa node with three SMMUs, the firmware image ships ipa_fws.mdt and sipa.bin,
+and the stock vendor_dlkm list carries ipam, ipanetm, rndisipam and
+ipa_clientsm. This tree shipped the rmnet modules without any of them, so
+rmnet_ctl reported -19 at boot and the modem had no data path at all: its
+dog heartbeat starved every 22 seconds, the modem reset itself, and WLAN
+went down with it because the modem is the root of WLAN's protection domain.
+
+The vendor source is written for a 5.15 kernel. The port covers the API
+drift: MSI allocation through platform_device_msi_init_and_alloc_irqs() and
+msi_get_virq(), the NAPI and netdev helpers (netif_napi_add_tx_weight(),
+napi_schedule(), netif_rx(), alloc_netdev_dummy()), iommu_map(GFP_ATOMIC)
+in place of iommu_map_atomic(), the CONFIG_DEEPSLEEP guards, the
+-Wstrict-prototypes cleanup, and the flexible array declarations in the
+uapi header.
+
+The IPA framework layer is folded into ipam as ipa_fmwk.c: the separate
+ipa_fmwk module this drop expects is not part of the tree, and without it
+thirty-eight symbols stay undefined at modpost. It registers itself from
+ipa3_register_ipa() the same way the separate module did, so rmnet_ctl
+now sees the ready callback return -EEXIST and carries on.
+
+The trace headers name their include path relative to the tree root
+instead of the vendor checkout depth, which is what the module layout here
+requires.
+
+Also hand the IPA USB operations to usb_f_gsi: the vendor f_gsi function
+this tree builds from the SM8850 driver drop waits for ipa_ready_callback()
+and uses the narrower channel-parameter ABI from its own ipa_usb.h, so
+ipa_usb.c now registers a ready callback and translates the channel
+parameters from the dataipa layout. Without it gsi_bind times out waiting
+for IPA and USB tethering never starts.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ tree/drivers/platform/msm/Kbuild              |   7 +-
+ tree/drivers/platform/msm/gsi/gsi.c           |  30 +-
+ tree/drivers/platform/msm/gsi/gsi_trace.h     |   2 +-
+ .../platform/msm/gsi/gsihal/gsihal_reg.c      |   4 +-
+ tree/drivers/platform/msm/ipa/Kbuild          |   1 +
+ .../platform/msm/ipa/ipa_clients/ecm_ipa.c    |  14 +-
+ .../platform/msm/ipa/ipa_clients/ipa_eth.c    |  13 +-
+ .../platform/msm/ipa/ipa_clients/ipa_gsb.c    |   2 +-
+ .../msm/ipa/ipa_clients/ipa_mhi_client.c      |   2 +-
+ .../platform/msm/ipa/ipa_clients/ipa_usb.c    | 120 ++++++++++++++
+ .../platform/msm/ipa/ipa_clients/ipa_wdi3.c   |   6 +-
+ .../platform/msm/ipa/ipa_clients/ipa_wigig.c  |   8 +-
+ .../platform/msm/ipa/ipa_clients/rndis_ipa.c  |  18 +-
+ .../msm/ipa/ipa_clients/rndis_ipa_trace.h     |   2 +-
+ .../ipa_test_module/ipa_test_module_impl.c    |  12 +-
+ .../msm/ipa/ipa_v3/dump/ipa4.5/ipa_reg_dump.c |   2 +-
+ tree/drivers/platform/msm/ipa/ipa_v3/ipa.c    |  60 +--
+ .../platform/msm/ipa/ipa_v3/ipa_debugfs.c     |   2 +-
+ tree/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c |  20 +-
+ .../platform/msm/ipa/ipa_v3/ipa_fmwk.c        | 391 ++++++++++++++++++
+ tree/drivers/platform/msm/ipa/ipa_v3/ipa_i.h  |   2 +-
+ .../platform/msm/ipa/ipa_v3/ipa_intf.c        |   2 +-
+ .../drivers/platform/msm/ipa/ipa_v3/ipa_nat.c |   5 +-
+ .../drivers/platform/msm/ipa/ipa_v3/ipa_odl.c |   4 +-
+ tree/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c |   6 +-
+ tree/drivers/platform/msm/ipa/ipa_v3/ipa_rt.c |   2 +-
+ .../platform/msm/ipa/ipa_v3/ipa_stats.c       |   4 +-
+ .../platform/msm/ipa/ipa_v3/ipa_trace.h       |   6 +-
+ .../platform/msm/ipa/ipa_v3/ipa_utils.c       |   6 +-
+ .../platform/msm/ipa/ipa_v3/ipa_wigig_i.c     |   4 +-
+ .../platform/msm/ipa/ipa_v3/rmnet_ipa.c       |  29 +-
+ .../msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c       |   2 +-
+ .../platform/msm/ipa/ipa_v3/teth_bridge.c     |   2 +-
+ .../platform/msm/ipa/test/ipa_test_hw_stats.c |  16 +-
+ tree/ipanat/inc/ipa_nat_utils.h               |   4 +-
+ tree/ipanat/src/ipa_mem_descriptor.c          |   6 +-
+ tree/ipanat/src/ipa_nat_utils.c               |   2 +-
+ tree/ipanat/src/ipa_table.c                   |   2 +-
+ tree/kernel-tests/Logger.h                    |   2 +-
+ tree/kernel-tests/TestsUtils.h                |   2 +-
+ 40 files changed, 669 insertions(+), 155 deletions(-)
+ create mode 100644 tree/drivers/platform/msm/ipa/ipa_v3/ipa_fmwk.c
+
+diff --git a/tree/drivers/platform/msm/Kbuild b/tree/drivers/platform/msm/Kbuild
+index c382850..8699e78 100644
+--- a/tree/drivers/platform/msm/Kbuild
++++ b/tree/drivers/platform/msm/Kbuild
+@@ -39,9 +39,10 @@ endif
+ endif
+ 
+ ifeq ($(filter $(CONFIG_ARCH_KHAJE) $(CONFIG_ARCH_MONACO) $(CONFIG_ARCH_TRINKET), y), y)
+-DATAIPADRVTOP = $(srctree)/../../vendor/qcom/opensource/dataipa/drivers/platform/msm
+-LINUXINCLUDE    += -include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_vendor_ipav4.h
+-include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_GKI_ipav4.conf
++DATAIPA_ROOT ?= $(srctree)/../../vendor/qcom/opensource/dataipa
++DATAIPADRVTOP = $(DATAIPA_ROOT)/drivers/platform/msm
++LINUXINCLUDE    += -include $(DATAIPA_ROOT)/config/dataipa_vendor_ipav4.h
++include $(DATAIPA_ROOT)/config/dataipa_GKI_ipav4.conf
+ ifeq ($(CONFIG_LOCALVERSION), "-gki-consolidate")
+ include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_GKI_consolidate.conf
+ LINUXINCLUDE    += -include $(srctree)/../../vendor/qcom/opensource/dataipa/config/dataipa_debug.h
+diff --git a/tree/drivers/platform/msm/gsi/gsi.c b/tree/drivers/platform/msm/gsi/gsi.c
+index 3084f76..3ddce4d 100644
+--- a/tree/drivers/platform/msm/gsi/gsi.c
++++ b/tree/drivers/platform/msm/gsi/gsi.c
+@@ -1339,7 +1339,7 @@ static void __gsi_msi_write_msg(struct msi_desc *desc, struct msi_msg *msg)
+ 	if (IS_ERR_OR_NULL(desc) || IS_ERR_OR_NULL(msg) || IS_ERR_OR_NULL(gsi_ctx))
+ 		BUG();
+ 
+-	msi = desc->platform.msi_index;
++	msi = desc->msi_index;
+ 
+ 	/* MSI should be valid and unallocated */
+ 	if ((msi >= gsi_ctx->msi.num) || (test_bit(msi, gsi_ctx->msi.allocated)))
+@@ -1395,13 +1395,13 @@ static int __gsi_request_msi_irq(unsigned long msi)
+ static int __gsi_allocate_msis(void)
+ {
+ 	int result = 0;
+-	struct msi_desc *desc = NULL;
+ 	size_t size = 0;
++	int i;
+ 
+ 	/* Allocate all MSIs */
+ 	GSIDBG("gsi_ctx->dev = %lu, gsi_ctx->msi.num = %d", gsi_ctx->dev, gsi_ctx->msi.num);
+-	result = platform_msi_domain_alloc_irqs(gsi_ctx->dev, gsi_ctx->msi.num,
+-			__gsi_msi_write_msg);
++	result = platform_device_msi_init_and_alloc_irqs(gsi_ctx->dev,
++			gsi_ctx->msi.num, __gsi_msi_write_msg);
+ 	if (result) {
+ 		GSIERR("error allocating platform MSIs - %d\n", result);
+ 		return -GSI_STATUS_ERROR;
+@@ -1411,19 +1411,11 @@ static int __gsi_allocate_msis(void)
+ 	/* Loop through the allocated MSIs and save the info, then
+ 	 * request the IRQ.
+ 	 */
+-	for_each_msi_entry(desc, gsi_ctx->dev) {
+-		unsigned long msi = desc->platform.msi_index;
+-
+-		/* Ensure a valid index */
+-		if (msi >= gsi_ctx->msi.num) {
+-			GSIERR("error invalid MSI %lu\n", msi);
+-			result = -GSI_STATUS_ERROR;
+-			goto err_free_msis;
+-		}
++	for (i = 0; i < gsi_ctx->msi.num; i++) {
++		unsigned long msi = i;
+ 
+ 		/* Save IRQ */
+-		gsi_ctx->msi.irq[msi] = desc->irq;
+-		GSIDBG("desc->irq =%d\n", desc->irq);
++		gsi_ctx->msi.irq[msi] = msi_get_virq(gsi_ctx->dev, msi);
+ 
+ 		/* Request the IRQ */
+ 		if (__gsi_request_msi_irq(msi)) {
+@@ -1439,7 +1431,7 @@ static int __gsi_allocate_msis(void)
+ 
+ err_free_msis:
+ 	size = sizeof(unsigned long) * BITS_TO_LONGS(gsi_ctx->msi.num);
+-	platform_msi_domain_free_irqs(gsi_ctx->dev);
++	platform_device_msi_free_irqs_all(gsi_ctx->dev);
+ 	memset(gsi_ctx->msi.allocated, 0, size);
+ 
+ 	return result;
+@@ -1738,7 +1730,7 @@ err_free_msis:
+ 	if (gsi_ctx->msi.num) {
+ 		size_t size =
+ 			sizeof(unsigned long) * BITS_TO_LONGS(gsi_ctx->msi.num);
+-		platform_msi_domain_free_irqs(gsi_ctx->dev);
++		platform_device_msi_free_irqs_all(gsi_ctx->dev);
+ 		memset(gsi_ctx->msi.allocated, 0, size);
+ 	}
+ 
+@@ -1846,7 +1838,7 @@ int gsi_deregister_device(unsigned long dev_hdl, bool force)
+ 	__gsi_config_gen_irq(gsi_ctx->per.ee, ~0, 0);
+ 
+ 	if (gsi_ctx->msi.num)
+-		platform_msi_domain_free_irqs(gsi_ctx->dev);
++		platform_device_msi_free_irqs_all(gsi_ctx->dev);
+ 
+ 	devm_free_irq(gsi_ctx->dev, gsi_ctx->per.irq, gsi_ctx);
+ 	gsihal_destroy();
+@@ -5867,7 +5859,7 @@ static int qcom_va_md_gsi_notif_handler(struct notifier_block *this,
+ {
+ 	struct va_md_entry entry;
+ 
+-	strlcpy(entry.owner, "gsi_mini", sizeof(entry.owner));
++	strscpy(entry.owner, "gsi_mini", sizeof(entry.owner));
+ 	entry.vaddr = (unsigned long)gsi_ctx;
+ 	entry.size = sizeof(struct gsi_ctx);
+ 	qcom_va_md_add_region(&entry);
+diff --git a/tree/drivers/platform/msm/gsi/gsi_trace.h b/tree/drivers/platform/msm/gsi/gsi_trace.h
+index d24947f..7738bf8 100644
+--- a/tree/drivers/platform/msm/gsi/gsi_trace.h
++++ b/tree/drivers/platform/msm/gsi/gsi_trace.h
+@@ -49,7 +49,7 @@ TRACE_EVENT(
+ /* This part must be outside protection */
+ #undef TRACE_INCLUDE_PATH
+ #ifdef CONFIG_IPA_VENDOR_DLKM
+-#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/dataipa/drivers/platform/msm/gsi
++#define TRACE_INCLUDE_PATH drivers/platform/msm/gsi
+ #elif CONFIG_KALAMA_IPA_LE
+ #define TRACE_INCLUDE_PATH ../gsi
+ #else
+diff --git a/tree/drivers/platform/msm/gsi/gsihal/gsihal_reg.c b/tree/drivers/platform/msm/gsi/gsihal/gsihal_reg.c
+index 613cfbc..0488c84 100644
+--- a/tree/drivers/platform/msm/gsi/gsihal/gsihal_reg.c
++++ b/tree/drivers/platform/msm/gsi/gsihal/gsihal_reg.c
+@@ -2309,7 +2309,7 @@ EXPORT_SYMBOL(gsihal_get_reg_nk_ofst);
+ *	array size according to the
+ *	GSI version.
+ */
+-u32 gsihal_get_bit_map_array_size()
++u32 gsihal_get_bit_map_array_size(void)
+ {
+ 	return GSI_CH_BIT_MAP_ARR_SIZE;
+ }
+@@ -2517,7 +2517,7 @@ bool gsihal_check_ring_length_valid(u32 r_len, u32 elem_size)
+ /*
+  * Get mask for GP_int1
+  */
+-u32 gsihal_get_glob_irq_en_gp_int1_mask()
++u32 gsihal_get_glob_irq_en_gp_int1_mask(void)
+ {
+ 	return GSI_EE_n_CNTXT_GLOB_IRQ_EN_GP_INT1_BMSK;
+ }
+diff --git a/tree/drivers/platform/msm/ipa/Kbuild b/tree/drivers/platform/msm/ipa/Kbuild
+index 3332960..cb35a17 100644
+--- a/tree/drivers/platform/msm/ipa/Kbuild
++++ b/tree/drivers/platform/msm/ipa/Kbuild
+@@ -3,6 +3,7 @@
+ ipam-y += \
+ 	ipa_rm.o ipa_rm_dependency_graph.o ipa_rm_peers_list.o ipa_rm_resource.o ipa_rm_inactivity_timer.o \
+ 	ipa_v3/ipa.o \
++	ipa_v3/ipa_fmwk.o \
+ 	ipa_v3/ipa_debugfs.o \
+ 	ipa_v3/ipa_hdr.o \
+ 	ipa_v3/ipa_flt.o \
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ecm_ipa.c b/tree/drivers/platform/msm/ipa/ipa_clients/ecm_ipa.c
+index 861ec76..cc70fba 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/ecm_ipa.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/ecm_ipa.c
+@@ -543,7 +543,7 @@ int ecm_ipa_connect(u32 usb_to_ipa_hdl, u32 ipa_to_usb_hdl, void *priv)
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = ECM_CONNECT;
+ 	msg_meta.msg_len = sizeof(struct ipa_ecm_msg);
+-	strlcpy(ecm_msg->name, ecm_ipa_ctx->net->name,
++	strscpy(ecm_msg->name, ecm_ipa_ctx->net->name,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	ecm_msg->ifindex = ecm_ipa_ctx->net->ifindex;
+ 
+@@ -846,7 +846,7 @@ int ecm_ipa_disconnect(void *priv)
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = ECM_DISCONNECT;
+ 	msg_meta.msg_len = sizeof(struct ipa_ecm_msg);
+-	strlcpy(ecm_msg->name, ecm_ipa_ctx->net->name,
++	strscpy(ecm_msg->name, ecm_ipa_ctx->net->name,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	ecm_msg->ifindex = ecm_ipa_ctx->net->ifindex;
+ 
+@@ -953,7 +953,7 @@ static void ecm_ipa_prepare_header_insertion(
+ 	ECM_IPA_LOG_ENTRY();
+ 
+ 	add_hdr->is_partial = 0;
+-	strlcpy(add_hdr->name, hdr_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(add_hdr->name, hdr_name, IPA_RESOURCE_NAME_MAX);
+ 	add_hdr->is_eth2_ofst_valid = true;
+ 	add_hdr->eth2_ofst = 0;
+ 
+@@ -992,7 +992,7 @@ static int ecm_ipa_hdrs_hpc_cfg(struct ecm_ipa_dev *ecm_ipa_ctx)
+ 		goto fail_mem;
+ 	}
+ 	empty_hdr = &hdrs->hdr[0];
+-	strlcpy(empty_hdr->name, EMPTY_HDR_NAME, sizeof(empty_hdr->name));
++	strscpy(empty_hdr->name, EMPTY_HDR_NAME, sizeof(empty_hdr->name));
+ 	empty_hdr->hdr_len = 0;
+ 	empty_hdr->hdr_hdl = -1;
+ 	empty_hdr->is_partial = false;
+@@ -1014,7 +1014,7 @@ static int ecm_ipa_hdrs_hpc_cfg(struct ecm_ipa_dev *ecm_ipa_ctx)
+ 
+ 	ecm_ipa_ctx->empty_hdr_hdl = empty_hdr->hdr_hdl;
+ 	lookup.ep = IPA_CLIENT_USB_CONS;
+-	strlcpy(lookup.name, EMPTY_HDR_NAME, sizeof(lookup.name));
++	strscpy(lookup.name, EMPTY_HDR_NAME, sizeof(lookup.name));
+ 	if (ipa_set_pkt_init_ex_hdr_ofst(&lookup, true))
+ 		goto fail_add_hdr;
+ 
+@@ -1151,7 +1151,7 @@ static int ecm_ipa_register_properties(struct ecm_ipa_dev *ecm_ipa_ctx)
+ 	ipv4_property = &tx_properties.prop[0];
+ 	ipv4_property->ip = IPA_IP_v4;
+ 	ipv4_property->dst_pipe = ecm_ipa_ctx->ipa_to_usb_client;
+-	strlcpy
++	strscpy
+ 		(ipv4_property->hdr_name, ECM_IPA_IPV4_HDR_NAME,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	ipv4_property->hdr_l2_type = hdr_l2_type;
+@@ -1159,7 +1159,7 @@ static int ecm_ipa_register_properties(struct ecm_ipa_dev *ecm_ipa_ctx)
+ 	ipv6_property->ip = IPA_IP_v6;
+ 	ipv6_property->dst_pipe = ecm_ipa_ctx->ipa_to_usb_client;
+ 	ipv6_property->hdr_l2_type = hdr_l2_type;
+-	strlcpy
++	strscpy
+ 		(ipv6_property->hdr_name, ECM_IPA_IPV6_HDR_NAME,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	tx_properties.num_props = 2;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_eth.c b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_eth.c
+index 6668645..44981fb 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_eth.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_eth.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/msm_ipa.h>
++#include <linux/if_vlan.h>
+ #include "../ipa_common_i.h"
+ #include "../ipa_v3/ipa_pm.h"
+ #include "../ipa_v3/ipa_i.h"
+@@ -940,10 +941,10 @@ static int ipa_eth_client_reg_intf_internal(struct ipa_eth_intf_info *intf)
+ 	}
+ 	INIT_LIST_HEAD(&new_intf->link);
+ #if IPA_ETH_API_VER >= 2
+-	strlcpy(new_intf->netdev_name, intf->net_dev->name, sizeof(new_intf->netdev_name));
++	strscpy(new_intf->netdev_name, intf->net_dev->name, sizeof(new_intf->netdev_name));
+ 	new_intf->hdr_len = intf_hdr[0].hdr_len;
+ #else
+-	strlcpy(new_intf->netdev_name, intf->netdev_name,
++	strscpy(new_intf->netdev_name, intf->netdev_name,
+ 		sizeof(new_intf->netdev_name));
+ 	new_intf->hdr_len = intf->hdr[0].hdr_len;
+ #endif
+@@ -1010,7 +1011,7 @@ static int ipa_eth_client_reg_intf_internal(struct ipa_eth_intf_info *intf)
+ #else
+ 			tx_prop[i].hdr_l2_type = intf->hdr[0].hdr_type;
+ #endif
+-			strlcpy(tx_prop[i].hdr_name, hdr->hdr[IPA_IP_v4].name,
++			strscpy(tx_prop[i].hdr_name, hdr->hdr[IPA_IP_v4].name,
+ 				sizeof(tx_prop[i].hdr_name));
+ 
+ 			tx_prop[i+1].ip = IPA_IP_v6;
+@@ -1020,7 +1021,7 @@ static int ipa_eth_client_reg_intf_internal(struct ipa_eth_intf_info *intf)
+ #else
+ 			tx_prop[i+1].hdr_l2_type = intf->hdr[1].hdr_type;
+ #endif
+-			strlcpy(tx_prop[i+1].hdr_name, hdr->hdr[IPA_IP_v6].name,
++			strscpy(tx_prop[i+1].hdr_name, hdr->hdr[IPA_IP_v6].name,
+ 				sizeof(tx_prop[i+1].hdr_name));
+ 		}
+ 	}
+@@ -1075,7 +1076,7 @@ static int ipa_eth_client_reg_intf_internal(struct ipa_eth_intf_info *intf)
+ 
+ #if IPA_ETH_API_VER >= 2
+ 	if (intf->is_conn_evt) {
+-		strlcpy(msg.name, intf->net_dev->name, sizeof(msg.name));
++		strscpy(msg.name, intf->net_dev->name, sizeof(msg.name));
+ 		msg.ifindex = intf->net_dev->ifindex;
+ 		ipa_eth_client_conn_evt_internal(&msg);
+ 	}
+@@ -1165,7 +1166,7 @@ fail:
+ 	mutex_unlock(&ipa_eth_ctx->lock);
+ #if IPA_ETH_API_VER >= 2
+ 	if (intf->is_conn_evt) {
+-		strlcpy(msg.name, intf->net_dev->name, sizeof(msg.name));
++		strscpy(msg.name, intf->net_dev->name, sizeof(msg.name));
+ 		msg.ifindex = intf->net_dev->ifindex;
+ 		ipa_eth_client_disconn_evt_internal(&msg);
+ 	}
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_gsb.c b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_gsb.c
+index af95450..bdbd4e6 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_gsb.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_gsb.c
+@@ -557,7 +557,7 @@ static int ipa_bridge_init_internal(struct ipa_bridge_init_params *params, u32 *
+ 		goto fail_alloc_mem;
+ 	}
+ 
+-	strlcpy(new_intf->netdev_name, params->info.netdev_name,
++	strscpy(new_intf->netdev_name, params->info.netdev_name,
+ 		sizeof(new_intf->netdev_name));
+ 	new_intf->wakeup_request = params->wakeup_request;
+ 	new_intf->priv = params->info.priv;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c
+index 5742cf7..9479dc8 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_mhi_client.c
+@@ -2629,7 +2629,7 @@ const struct mhi_dma_ops ipa_dma_mhi_driver_ops = {
+ 	.mhi_dma_suspend = ipa_mhi_dma_suspend,
+ };
+ 
+-int ipa_dma_mhi_provide_ops()
++int ipa_dma_mhi_provide_ops(void)
+ {
+ 	return mhi_dma_provide_ops(&ipa_dma_mhi_driver_ops);
+ }
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
+index ac79836..2e7a8b9 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
+@@ -2670,6 +2670,122 @@ static bool ipa_usb_is_teth_prot_connected_internal(enum ipa_usb_teth_prot usb_t
+ 	return false;
+ }
+ 
++extern void ipa_ready_callback(void *ops);
++extern void ipa_exit_callback(void);
++
++struct f_gsi_ipa_usb_xdci_chan_params {
++	bool keep_ipa_awake;
++	enum ipa_usb_teth_prot teth_prot;
++	u32 gevntcount_low_addr;
++	u8 gevntcount_hi_addr;
++	u32 dir;
++	u16 xfer_ring_len;
++	struct ipa_usb_xdci_chan_scratch xfer_scratch;
++	u64 xfer_ring_base_addr_iova;
++	u32 data_buff_base_len;
++	u64 data_buff_base_addr_iova;
++	struct sg_table *sgt_xfer_rings;
++	struct sg_table *sgt_data_buff;
++};
++
++struct f_gsi_ipa_usb_ops {
++	int (*init_teth_prot)(enum ipa_usb_teth_prot teth_prot,
++		struct ipa_usb_teth_params *teth_params,
++		int (*ipa_usb_notify_cb)(enum ipa_usb_notify_event, void *),
++		void *user_data);
++	int (*xdci_connect)
++		(struct ipa_usb_xdci_chan_params *ul_chan_params,
++		struct ipa_usb_xdci_chan_params *dl_chan_params,
++		struct ipa_req_chan_out_params *ul_out_params,
++		struct ipa_req_chan_out_params *dl_out_params,
++		struct ipa_usb_xdci_connect_params *connect_params);
++	int (*xdci_disconnect)(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
++		enum ipa_usb_teth_prot teth_prot);
++	int (*deinit_teth_prot)(enum ipa_usb_teth_prot teth_prot);
++	int (*xdci_suspend)(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
++		enum ipa_usb_teth_prot teth_prot,
++		bool with_remote_wakeup);
++	int (*xdci_resume)(u32 ul_clnt_hdl, u32 dl_clnt_hdl,
++		enum ipa_usb_teth_prot teth_prot);
++	bool (*ipa_usb_is_teth_prot_connected)
++		(enum ipa_usb_teth_prot usb_teth_prot);
++};
++
++static void f_gsi_convert_chan_params(
++	const struct f_gsi_ipa_usb_xdci_chan_params *src,
++	struct ipa_usb_xdci_chan_params *dst, bool is_ul)
++{
++	memset(dst, 0, sizeof(*dst));
++	if (is_ul) {
++		dst->client = (src->teth_prot == IPA_USB_RMNET_CV2X) ?
++			IPA_CLIENT_USB2_PROD : IPA_CLIENT_USB_PROD;
++	} else {
++		if (src->teth_prot == IPA_USB_DIAG)
++			dst->client = IPA_CLIENT_USB_DPL_CONS;
++		else if (src->teth_prot == IPA_USB_RMNET_CV2X)
++			dst->client = IPA_CLIENT_USB2_CONS;
++		else
++			dst->client = IPA_CLIENT_USB_CONS;
++	}
++	dst->keep_ipa_awake = src->keep_ipa_awake;
++	dst->teth_prot = src->teth_prot;
++	dst->gevntcount_low_addr = src->gevntcount_low_addr;
++	dst->gevntcount_hi_addr = src->gevntcount_hi_addr;
++	dst->dir = src->dir ? GSI_CHAN_DIR_TO_GSI : GSI_CHAN_DIR_FROM_GSI;
++	dst->xfer_ring_len = src->xfer_ring_len;
++	dst->xfer_scratch = src->xfer_scratch;
++	dst->xfer_ring_base_addr_iova = src->xfer_ring_base_addr_iova;
++	dst->data_buff_base_len = src->data_buff_base_len;
++	dst->data_buff_base_addr_iova = src->data_buff_base_addr_iova;
++	dst->sgt_xfer_rings = src->sgt_xfer_rings;
++	dst->sgt_data_buff = src->sgt_data_buff;
++}
++
++/*
++ * kCFI hashes the prototype, struct tags included, so it has to name
++ * ipa_usb_xdci_chan_params exactly as usb_f_gsi does. The objects behind the
++ * pointers use usb_f_gsi's layout, described here by f_gsi_ipa_usb_xdci_chan_params.
++ */
++static int f_gsi_xdci_connect_adapter(
++	struct ipa_usb_xdci_chan_params *ul_chan_params,
++	struct ipa_usb_xdci_chan_params *dl_chan_params,
++	struct ipa_req_chan_out_params *ul_out_params,
++	struct ipa_req_chan_out_params *dl_out_params,
++	struct ipa_usb_xdci_connect_params *connect_params)
++{
++	const struct f_gsi_ipa_usb_xdci_chan_params *ul_src =
++		(const void *)ul_chan_params;
++	const struct f_gsi_ipa_usb_xdci_chan_params *dl_src =
++		(const void *)dl_chan_params;
++	struct ipa_usb_xdci_chan_params ul_full;
++	struct ipa_usb_xdci_chan_params dl_full;
++
++	if (ul_chan_params)
++		f_gsi_convert_chan_params(ul_src, &ul_full, true);
++	if (dl_chan_params)
++		f_gsi_convert_chan_params(dl_src, &dl_full, false);
++	return ipa_usb_xdci_connect_internal(
++		ul_chan_params ? &ul_full : NULL,
++		dl_chan_params ? &dl_full : NULL,
++		ul_out_params, dl_out_params, connect_params);
++}
++
++static struct f_gsi_ipa_usb_ops f_gsi_ipa_ops = {
++	.init_teth_prot = ipa_usb_init_teth_prot_internal,
++	.xdci_connect = f_gsi_xdci_connect_adapter,
++	.xdci_disconnect = ipa_usb_xdci_disconnect_internal,
++	.deinit_teth_prot = ipa_usb_deinit_teth_prot_internal,
++	.xdci_suspend = ipa_usb_xdci_suspend_internal,
++	.xdci_resume = ipa_usb_xdci_resume_internal,
++	.ipa_usb_is_teth_prot_connected = ipa_usb_is_teth_prot_connected_internal,
++};
++
++static void f_gsi_ipa_ready_cb(void *user_data)
++{
++	(void)user_data;
++	ipa_ready_callback(&f_gsi_ipa_ops);
++}
++
+ int ipa3_usb_init(void)
+ {
+ 	int i;
+@@ -2737,6 +2853,8 @@ int ipa3_usb_init(void)
+ 	if (ipa_fmwk_register_ipa_usb(&funcs)) {
+ 		pr_err("failed to register ipa_usb APIs\n");
+ 	}
++	if (ipa_register_ipa_ready_cb(f_gsi_ipa_ready_cb, NULL) == -EEXIST)
++		f_gsi_ipa_ready_cb(NULL);
+ 
+ 	pr_info("exit: IPA_USB init success!\n");
+ 
+@@ -2752,6 +2870,8 @@ void ipa3_usb_exit(void)
+ {
+ 	IPA_USB_DBG_LOW("IPA_USB exit\n");
+ 
++	ipa_exit_callback();
++
+ 	/*
+ 	 * Deregister for xdci lock/unlock callback from ipa core driver.
+ 	 * As per use case, only deregister for IPA_CONS end point for now.
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wdi3.c b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wdi3.c
+index 15f26b3..b546ea8 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wdi3.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wdi3.c
+@@ -334,7 +334,7 @@ static int ipa_wdi_reg_intf_per_inst_internal(
+ 	}
+ 
+ 	INIT_LIST_HEAD(&new_intf->link);
+-	strlcpy(new_intf->netdev_name, in->netdev_name,
++	strscpy(new_intf->netdev_name, in->netdev_name,
+ 		sizeof(new_intf->netdev_name));
+ 	new_intf->hdr_len = in->hdr_info[0].hdr_len;
+ 
+@@ -376,7 +376,7 @@ static int ipa_wdi_reg_intf_per_inst_internal(
+ 		tx_prop[0].dst_pipe = IPA_CLIENT_WLAN1_CONS;
+ 	tx_prop[0].alt_dst_pipe = in->alt_dst_pipe;
+ 	tx_prop[0].hdr_l2_type = in->hdr_info[0].hdr_type;
+-	strlcpy(tx_prop[0].hdr_name, hdr->hdr[IPA_IP_v4].name,
++	strscpy(tx_prop[0].hdr_name, hdr->hdr[IPA_IP_v4].name,
+ 		sizeof(tx_prop[0].hdr_name));
+ 
+ 	tx_prop[1].ip = IPA_IP_v6;
+@@ -392,7 +392,7 @@ static int ipa_wdi_reg_intf_per_inst_internal(
+ 		tx_prop[1].dst_pipe = IPA_CLIENT_WLAN1_CONS;
+ 	tx_prop[1].alt_dst_pipe = in->alt_dst_pipe;
+ 	tx_prop[1].hdr_l2_type = in->hdr_info[1].hdr_type;
+-	strlcpy(tx_prop[1].hdr_name, hdr->hdr[IPA_IP_v6].name,
++	strscpy(tx_prop[1].hdr_name, hdr->hdr[IPA_IP_v6].name,
+ 		sizeof(tx_prop[1].hdr_name));
+ 
+ 	/* populate rx prop */
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wigig.c b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wigig.c
+index 7bb98d2..3d44ea5 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wigig.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_wigig.c
+@@ -308,7 +308,7 @@ static int ipa_wigig_get_devname(char *netdev_name)
+ 	entry = list_first_entry(&ipa_wigig_ctx->head_intf_list,
+ 		struct ipa_wigig_intf_info,
+ 		link);
+-	strlcpy(netdev_name, entry->netdev_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(netdev_name, entry->netdev_name, IPA_RESOURCE_NAME_MAX);
+ 
+ 	mutex_unlock(&ipa_wigig_ctx->lock);
+ 
+@@ -363,7 +363,7 @@ static int ipa_wigig_reg_intf_internal(
+ 	}
+ 
+ 	INIT_LIST_HEAD(&new_intf->link);
+-	strlcpy(new_intf->netdev_name, in->netdev_name,
++	strscpy(new_intf->netdev_name, in->netdev_name,
+ 		sizeof(new_intf->netdev_name));
+ 	new_intf->hdr_len = in->hdr_info[0].hdr_len;
+ 	memcpy(new_intf->netdev_mac, in->netdev_mac, IPA_MAC_ADDR_SIZE);
+@@ -401,13 +401,13 @@ static int ipa_wigig_reg_intf_internal(
+ 	 */
+ 	tx_prop[0].dst_pipe = IPA_CLIENT_WIGIG1_CONS;
+ 	tx_prop[0].hdr_l2_type = in->hdr_info[0].hdr_type;
+-	strlcpy(tx_prop[0].hdr_name, hdr->hdr[IPA_IP_v4].name,
++	strscpy(tx_prop[0].hdr_name, hdr->hdr[IPA_IP_v4].name,
+ 		sizeof(tx_prop[0].hdr_name));
+ 
+ 	tx_prop[1].ip = IPA_IP_v6;
+ 	tx_prop[1].dst_pipe = IPA_CLIENT_WIGIG1_CONS;
+ 	tx_prop[1].hdr_l2_type = in->hdr_info[1].hdr_type;
+-	strlcpy(tx_prop[1].hdr_name, hdr->hdr[IPA_IP_v6].name,
++	strscpy(tx_prop[1].hdr_name, hdr->hdr[IPA_IP_v6].name,
+ 		sizeof(tx_prop[1].hdr_name));
+ 
+ 	/* populate rx prop */
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c b/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c
+index a1908f2..5461387 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c
+@@ -641,7 +641,7 @@ int rndis_ipa_init(struct ipa_usb_init_params *params)
+ 	rndis_ipa_debugfs_init(rndis_ipa_ctx);
+ 
+ 	result = rndis_ipa_set_device_ethernet_addr
+-		(net->dev_addr, rndis_ipa_ctx->device_ethaddr);
++		((u8 *)net->dev_addr, rndis_ipa_ctx->device_ethaddr);
+ 	if (result) {
+ 		RNDIS_IPA_ERROR("set device MAC failed\n");
+ 		goto fail_set_device_ethernet;
+@@ -708,7 +708,7 @@ int rndis_ipa_init(struct ipa_usb_init_params *params)
+ 		rndis_ipa_ctx->netif_rx_function = netif_receive_skb;
+ 		RNDIS_IPA_DEBUG("LAN RX NAPI enabled = True");
+ 	} else {
+-		rndis_ipa_ctx->netif_rx_function = netif_rx_ni;
++		rndis_ipa_ctx->netif_rx_function = netif_rx;
+ 		RNDIS_IPA_DEBUG("LAN RX NAPI enabled = False");
+ 	}
+ 
+@@ -880,7 +880,7 @@ int rndis_ipa_pipe_connect_notify(
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = ECM_CONNECT;
+ 	msg_meta.msg_len = sizeof(struct ipa_ecm_msg);
+-	strlcpy(rndis_msg->name, rndis_ipa_ctx->net->name,
++	strscpy(rndis_msg->name, rndis_ipa_ctx->net->name,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	rndis_msg->ifindex = rndis_ipa_ctx->net->ifindex;
+ 
+@@ -1400,7 +1400,7 @@ int rndis_ipa_pipe_disconnect_notify(void *private)
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = ECM_DISCONNECT;
+ 	msg_meta.msg_len = sizeof(struct ipa_ecm_msg);
+-	strlcpy(rndis_msg->name, rndis_ipa_ctx->net->name,
++	strscpy(rndis_msg->name, rndis_ipa_ctx->net->name,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	rndis_msg->ifindex = rndis_ipa_ctx->net->ifindex;
+ 
+@@ -1657,7 +1657,7 @@ static void rndis_ipa_prepare_header_insertion(
+ 
+ 	add_hdr->hdr_len = sizeof(rndis_template_hdr);
+ 	add_hdr->is_partial = false;
+-	strlcpy(add_hdr->name, hdr_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(add_hdr->name, hdr_name, IPA_RESOURCE_NAME_MAX);
+ 
+ 	memcpy(add_hdr->hdr, &rndis_template_hdr, sizeof(rndis_template_hdr));
+ 	add_hdr->is_eth2_ofst_valid = true;
+@@ -1707,7 +1707,7 @@ static int rndis_ipa_hdrs_hpc_cfg(struct rndis_ipa_dev *rndis_ipa_ctx)
+ 		goto fail_mem;
+ 	}
+ 	rndis_hdr = &hdrs->hdr[0];
+-	strlcpy(rndis_hdr->name, RNDIS_HDR_NAME, sizeof(rndis_hdr->name));
++	strscpy(rndis_hdr->name, RNDIS_HDR_NAME, sizeof(rndis_hdr->name));
+ 	memcpy(rndis_hdr->hdr, &rndis_template_hdr, sizeof(rndis_template_hdr));
+ 	rndis_hdr->hdr_len = sizeof(rndis_template_hdr);
+ 	rndis_hdr->hdr_hdl = -1;
+@@ -1730,7 +1730,7 @@ static int rndis_ipa_hdrs_hpc_cfg(struct rndis_ipa_dev *rndis_ipa_ctx)
+ 
+ 	rndis_ipa_ctx->rndis_hdr_hdl = rndis_hdr->hdr_hdl;
+ 	lookup.ep = IPA_TO_USB_CLIENT;
+-	strlcpy(lookup.name, RNDIS_HDR_NAME, sizeof(lookup.name));
++	strscpy(lookup.name, RNDIS_HDR_NAME, sizeof(lookup.name));
+ 	if (ipa_set_pkt_init_ex_hdr_ofst(&lookup, true))
+ 		goto fail_add_hdr;
+ 
+@@ -1899,14 +1899,14 @@ static int rndis_ipa_register_properties(char *netdev_name, bool is_vlan_mode)
+ 	ipv4_property = &tx_properties.prop[0];
+ 	ipv4_property->ip = IPA_IP_v4;
+ 	ipv4_property->dst_pipe = IPA_TO_USB_CLIENT;
+-	strlcpy
++	strscpy
+ 		(ipv4_property->hdr_name, IPV4_HDR_NAME,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	ipv4_property->hdr_l2_type = hdr_l2_type;
+ 	ipv6_property = &tx_properties.prop[1];
+ 	ipv6_property->ip = IPA_IP_v6;
+ 	ipv6_property->dst_pipe = IPA_TO_USB_CLIENT;
+-	strlcpy
++	strscpy
+ 		(ipv6_property->hdr_name, IPV6_HDR_NAME,
+ 		IPA_RESOURCE_NAME_MAX);
+ 	ipv6_property->hdr_l2_type = hdr_l2_type;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa_trace.h b/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa_trace.h
+index dbc541b..47197a6 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa_trace.h
++++ b/tree/drivers/platform/msm/ipa/ipa_clients/rndis_ipa_trace.h
+@@ -72,7 +72,7 @@ TRACE_EVENT(
+ /* This part must be outside protection */
+ #undef TRACE_INCLUDE_PATH
+ #ifdef CONFIG_IPA_VENDOR_DLKM
+-#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_clients
++#define TRACE_INCLUDE_PATH drivers/platform/msm/ipa/ipa_clients
+ #elif CONFIG_KALAMA_IPA_LE
+ #define TRACE_INCLUDE_PATH ../ipa/ipa_clients
+ #else
+diff --git a/tree/drivers/platform/msm/ipa/ipa_test_module/ipa_test_module_impl.c b/tree/drivers/platform/msm/ipa/ipa_test_module/ipa_test_module_impl.c
+index 5f54bf3..8d28676 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_test_module/ipa_test_module_impl.c
++++ b/tree/drivers/platform/msm/ipa/ipa_test_module/ipa_test_module_impl.c
+@@ -536,7 +536,7 @@ int create_channel_device_by_type(
+ 
+ 	channel_dev = *channel_dev_ptr;
+ 
+-	strlcpy(channel_dev->name, name, MAX_CHANNEL_NAME);
++	strscpy(channel_dev->name, name, MAX_CHANNEL_NAME);
+ 
+ 	/* Allocate memory data buffer for the pipe */
+ 	IPATEST_DBG(":-----Allocate memory data buffer-----\n");
+@@ -556,7 +556,7 @@ int create_channel_device_by_type(
+ 	/* Add a pointer from the channel device to the test context info */
+ 	channel_dev->test = ipa_test;
+ 
+-	channel_dev->class = class_create(THIS_MODULE, channel_dev->name);
++	channel_dev->class = class_create(channel_dev->name);
+ 	if (IS_ERR(channel_dev->class)) {
+ 		IPATEST_ERR(":class_create() err.\n");
+ 		ret = -ENOMEM;
+@@ -1266,7 +1266,7 @@ int configure_ipa_endpoint(struct ipa_ep_cfg *ipa_ep_cfg,
+ 	rt_rule->commit = 1;
+ 	rt_rule->num_rules = 1;
+ 	rt_rule->ip = IPA_IP_v4;
+-	strlcpy(rt_rule->rt_tbl_name,
++	strscpy(rt_rule->rt_tbl_name,
+ 			DEFAULT_ROUTING_TABLE_NAME,
+ 			IPA_RESOURCE_NAME_MAX);
+ 	rt_rule_entry = &rt_rule->rules[0];
+@@ -1290,7 +1290,7 @@ int configure_ipa_endpoint(struct ipa_ep_cfg *ipa_ep_cfg,
+ 		also increment an internal reference count. */
+ 	memset(&rt_lookup, 0, sizeof(struct ipa_ioc_get_rt_tbl));
+ 	rt_lookup.ip = IPA_IP_v4;
+-	strlcpy(rt_lookup.name,
++	strscpy(rt_lookup.name,
+ 			DEFAULT_ROUTING_TABLE_NAME,
+ 			IPA_RESOURCE_NAME_MAX);
+ 	if (ipa3_get_rt_tbl(&rt_lookup)) {
+@@ -2691,7 +2691,7 @@ int exception_hdl_init(void)
+ 		return res;
+ 	}
+ 	p_exception_hdl_data->class =
+-			class_create(THIS_MODULE, EXCEPTION_DRV_NAME);
++			class_create(EXCEPTION_DRV_NAME);
+ 	p_exception_hdl_data->dev =
+ 			device_create(p_exception_hdl_data->class
+ 					, NULL, p_exception_hdl_data->dev_num,
+@@ -4788,7 +4788,7 @@ static int __init ipa_test_init(void)
+ 	ipa_test->signature = TEST_SIGNATURE;
+ 	ipa_test->current_configuration_idx = -1;
+ 
+-	ipa_test_class = class_create(THIS_MODULE, IPA_TEST_DRV_NAME);
++	ipa_test_class = class_create(IPA_TEST_DRV_NAME);
+ 
+ 	ret = alloc_chrdev_region(&ipa_test->dev_num, 0, 1, IPA_TEST_DRV_NAME);
+ 	if (ret) {
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/dump/ipa4.5/ipa_reg_dump.c b/tree/drivers/platform/msm/ipa/ipa_v3/dump/ipa4.5/ipa_reg_dump.c
+index cd28af8..e1e86fe 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/dump/ipa4.5/ipa_reg_dump.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/dump/ipa4.5/ipa_reg_dump.c
+@@ -1933,7 +1933,7 @@ int ipa_reg_save_init(u32 value)
+ 	/*Adding ipa_reg_save pointer to minidump list*/
+ 	mini_dump = (struct ipa_minidump_data *)kzalloc(sizeof(struct ipa_minidump_data), GFP_KERNEL);
+ 	if (mini_dump != NULL) {
+-		strlcpy(mini_dump->data.owner, "ipa_reg_save", sizeof(mini_dump->data.owner));
++		strscpy(mini_dump->data.owner, "ipa_reg_save", sizeof(mini_dump->data.owner));
+ 		mini_dump->data.vaddr = (unsigned long)&ipa_reg_save;
+ 		mini_dump->data.size = sizeof(ipa_reg_save);
+ 		list_add(&mini_dump->entry, &ipa3_ctx->minidump_list_head);
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa.c
+index 417fe33..46fab55 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa.c
+@@ -852,7 +852,7 @@ static int ipa3_active_clients_log_insert(const char *string)
+ 
+ 	memset(ipa3_ctx->ipa3_active_clients_logging.log_buffer[head], '_',
+ 			IPA3_ACTIVE_CLIENTS_LOG_LINE_LEN);
+-	strlcpy(ipa3_ctx->ipa3_active_clients_logging.log_buffer[head], string,
++	strscpy(ipa3_ctx->ipa3_active_clients_logging.log_buffer[head], string,
+ 			(size_t)IPA3_ACTIVE_CLIENTS_LOG_LINE_LEN);
+ 	head = (head + 1) % IPA3_ACTIVE_CLIENTS_LOG_BUFFER_SIZE_LINES;
+ 	if (tail == head)
+@@ -4483,7 +4483,7 @@ int ipa3_setup_dflt_rt_tables(void)
+ 	rt_rule->num_rules = 1;
+ 	rt_rule->commit = 1;
+ 	rt_rule->ip = IPA_IP_v4;
+-	strlcpy(rt_rule->rt_tbl_name, IPA_DFLT_RT_TBL_NAME,
++	strscpy(rt_rule->rt_tbl_name, IPA_DFLT_RT_TBL_NAME,
+ 		IPA_RESOURCE_NAME_MAX);
+ 
+ 	rt_rule_entry = &rt_rule->rules[0];
+@@ -4542,7 +4542,7 @@ static int ipa3_setup_exception_path(void)
+ 		hdr->commit = 1;
+ 		hdr_entry = &hdr->hdr[0];
+ 
+-		strlcpy(hdr_entry->name, IPA_LAN_RX_HDR_NAME, IPA_RESOURCE_NAME_MAX);
++		strscpy(hdr_entry->name, IPA_LAN_RX_HDR_NAME, IPA_RESOURCE_NAME_MAX);
+ 		hdr_entry->hdr_len = IPA_LAN_RX_HEADER_LENGTH;
+ 
+ 		if (ipa3_add_hdr(hdr)) {
+@@ -6869,7 +6869,7 @@ static void ipa3_active_clients_log_mod(
+ 	int_ctx = true;
+ 	hfound = NULL;
+ 	memset(str_to_hash, 0, IPA3_ACTIVE_CLIENTS_LOG_NAME_LEN);
+-	strlcpy(str_to_hash, id->id_string, IPA3_ACTIVE_CLIENTS_LOG_NAME_LEN);
++	strscpy(str_to_hash, id->id_string, IPA3_ACTIVE_CLIENTS_LOG_NAME_LEN);
+ 	hkey = jhash(str_to_hash, IPA3_ACTIVE_CLIENTS_LOG_NAME_LEN,
+ 			0);
+ 	hash_for_each_possible(ipa3_ctx->ipa3_active_clients_logging.htable,
+@@ -6891,7 +6891,7 @@ static void ipa3_active_clients_log_mod(
+ 			return;
+ 		}
+ 		hentry->type = id->type;
+-		strlcpy(hentry->id_string, id->id_string,
++		strscpy(hentry->id_string, id->id_string,
+ 				IPA3_ACTIVE_CLIENTS_LOG_NAME_LEN);
+ 		INIT_HLIST_NODE(&hentry->list);
+ 		hentry->count = inc ? 1 : -1;
+@@ -8279,7 +8279,7 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
+ 	/* init uc-activation tbl*/
+ 	ipa3_setup_uc_act_tbl();
+ 
+-#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
++#if IS_ENABLED(CONFIG_DEEPSLEEP)
+ 	if (!ipa3_is_ready())
+ 		ipa_fmwk_deepsleep_exit_ipa();
+ #endif
+@@ -8301,7 +8301,7 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
+ 	/*Adding ipa3_ctx pointer to minidump list*/
+ 	mini_dump = (struct ipa_minidump_data *)kzalloc(sizeof(struct ipa_minidump_data), GFP_KERNEL);
+ 	if (mini_dump != NULL) {
+-		strlcpy(mini_dump->data.owner, "ipa3_ctx", sizeof(mini_dump->data.owner));
++		strscpy(mini_dump->data.owner, "ipa3_ctx", sizeof(mini_dump->data.owner));
+ 		mini_dump->data.vaddr = (unsigned long)(ipa3_ctx);
+ 		mini_dump->data.size = sizeof(struct ipa3_context);
+ 		list_add(&mini_dump->entry, &ipa3_ctx->minidump_list_head);
+@@ -9083,14 +9083,21 @@ static int ipa3_lan_poll(struct napi_struct *napi, int budget)
+ 
+ static inline void ipa3_enable_napi_netdev(void)
+ {
++	struct net_device *dummy_ndev = NULL;
++
+ 	if (ipa3_ctx->lan_rx_napi_enable || ipa3_ctx->tx_napi_enable) {
+-		init_dummy_netdev(&ipa3_ctx->generic_ndev);
+-		if(ipa3_ctx->lan_rx_napi_enable) {
++		ipa3_ctx->generic_ndev = alloc_netdev_dummy(0);
++		if (!ipa3_ctx->generic_ndev) {
++			IPAERR("Error allocating LAN netdev, disable LAN NAPI\n");
++			ipa3_ctx->lan_rx_napi_enable = false;
++		}
++		dummy_ndev = ipa3_ctx->generic_ndev;
++
++		if (ipa3_ctx->lan_rx_napi_enable) {
+ 			netif_napi_add(
+-				&ipa3_ctx->generic_ndev,
++				dummy_ndev,
+ 				&ipa3_ctx->napi_lan_rx,
+-				ipa3_lan_poll,
+-				NAPI_WEIGHT);
++				ipa3_lan_poll);
+ 		}
+ 	}
+ }
+@@ -9721,7 +9728,7 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
+ 	spin_lock_init(&ipa3_ctx->wc_memb.ipa_tx_mul_spinlock);
+ 	INIT_LIST_HEAD(&ipa3_ctx->wc_memb.wlan_comm_desc_list);
+ 
+-	ipa3_ctx->cdev.class = class_create(THIS_MODULE, DRV_NAME);
++	ipa3_ctx->cdev.class = class_create(DRV_NAME);
+ 
+ 	result = alloc_chrdev_region(&ipa3_ctx->cdev.dev_num, 0, 1, DRV_NAME);
+ 	if (result) {
+@@ -10226,7 +10233,7 @@ static void ipa_dts_get_ulso_data(struct platform_device *pdev,
+ static int get_ipa_dts_configuration(struct platform_device *pdev,
+ 		struct ipa3_plat_drv_res *ipa_drv_res)
+ {
+-	int i, result, pos;
++	int i, result, pos, irq;
+ 	struct resource *resource;
+ 	u32 *ipa_tz_unlock_reg;
+ 	int elem_num;
+@@ -10660,14 +10667,18 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
+ 			ipa_drv_res->transport_mem_base,
+ 			ipa_drv_res->transport_mem_size);
+ 
+-	/* Get IPA GSI IRQ number */
+-	resource = platform_get_resource_byname(pdev, IORESOURCE_IRQ,
+-			"gsi-irq");
+-	if (!resource) {
++	/*
++	 * 6.18 no longer fills IORESOURCE_IRQ entries in the resource table of a
++	 * DT platform device (of_device_alloc copies address resources only), so
++	 * platform_get_resource_byname(IORESOURCE_IRQ) always returns NULL here.
++	 * of_irq_get_byname resolves through the interrupt parent instead.
++	 */
++	irq = platform_get_irq_byname(pdev, "gsi-irq");
++	if (irq < 0) {
+ 		IPAERR(":get resource failed for gsi-irq\n");
+ 		return -ENODEV;
+ 	}
+-	ipa_drv_res->transport_irq = resource->start;
++	ipa_drv_res->transport_irq = irq;
+ 	IPADBG(": gsi-irq = %d\n", ipa_drv_res->transport_irq);
+ 
+ 	/* Get IPA pipe mem start ofst */
+@@ -10684,13 +10695,12 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
+ 	}
+ 
+ 	/* Get IPA IRQ number */
+-	resource = platform_get_resource_byname(pdev, IORESOURCE_IRQ,
+-			"ipa-irq");
+-	if (!resource) {
++	irq = platform_get_irq_byname(pdev, "ipa-irq");
++	if (irq < 0) {
+ 		IPAERR(":get resource failed for ipa-irq\n");
+ 		return -ENODEV;
+ 	}
+-	ipa_drv_res->ipa_irq = resource->start;
++	ipa_drv_res->ipa_irq = irq;
+ 	IPADBG(":ipa-irq = %d\n", ipa_drv_res->ipa_irq);
+ 
+ 	result = of_property_read_u32(pdev->dev.of_node, "qcom,ee",
+@@ -11988,7 +11998,9 @@ static void ipa3_deepsleep_suspend(void)
+ 	/*Unloading IPA FW to allow FW load in resume*/
+ 	ipa3_pil_unload_ipa_fws();
+ 	/*Calling framework API to reset IPA ready flag to false*/
++#if IS_ENABLED(CONFIG_DEEPSLEEP)
+ 	ipa_fmwk_deepsleep_entry_ipa();
++#endif
+ 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
+ 	IPADBG("Exit\n");
+ }
+@@ -12107,7 +12119,7 @@ int ipa3_iommu_map(struct iommu_domain *domain,
+ 	if (cb->is_cache_coherent)
+ 		prot |= IOMMU_CACHE;
+ 
+-	return iommu_map_atomic(domain, iova, paddr, size, prot);
++	return iommu_map(domain, iova, paddr, size, prot, GFP_ATOMIC);
+ }
+ EXPORT_SYMBOL(ipa3_iommu_map);
+ 
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_debugfs.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_debugfs.c
+index 61627f9..befddce 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_debugfs.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_debugfs.c
+@@ -3647,7 +3647,7 @@ static ssize_t ipa3_write_tsp(struct file *file, const char __user *buf,
+ 	if (!token)
+ 		return -EINVAL;
+ 
+-	strlcpy(option, token, IPA_TSP_OPTION_LEN);
++	strscpy(option, token, IPA_TSP_OPTION_LEN);
+ 	if (strnstr(option, "ingress", IPA_TSP_OPTION_LEN)) {
+ 		ret = ipa3_tsp_ingress_config_commit(sptr);
+ 		if (ret) {
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+index 098b87c..65f9776 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+@@ -492,7 +492,7 @@ static int ipa3_aux_napi_poll_tx_complete(struct napi_struct *napi_tx,
+ 		ret = ipa3_tx_switch_to_intr_mode(sys);
+ 
+ 		/* if we got an EOT while we marked NAPI as complete */
+-		if (ret == -GSI_STATUS_PENDING_IRQ && napi_reschedule(napi_tx)) {
++		if (ret == -GSI_STATUS_PENDING_IRQ && napi_schedule(napi_tx)) {
+ 			/* rescheduale will perform poll again, don't dec vote twice*/
+ 			napi_rescheduled = true;
+ 		}
+@@ -544,7 +544,7 @@ poll_tx:
+ 		/*if we got an EOT while we marked NAPI as complete*/
+ 		if (atomic_read(&sys->xmit_eot_cnt) > 0 &&
+ 		    !atomic_cmpxchg(&sys->in_napi_context, 0, 1)
+-		    && napi_reschedule(napi_tx)) {
++		    && napi_schedule(napi_tx)) {
+ 			goto poll_tx;
+ 		}
+ 	}
+@@ -1570,9 +1570,7 @@ int ipa3_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 		INIT_LIST_HEAD(&ep->sys->avail_tx_wrapper_list);
+ 		ep->sys->avail_tx_wrapper = 0;
+ 		spin_lock_init(&ep->sys->spinlock);
+-		hrtimer_init(&ep->sys->db_timer, CLOCK_MONOTONIC,
+-			HRTIMER_MODE_REL);
+-		ep->sys->db_timer.function = ipa3_ring_doorbell_timer_fn;
++		hrtimer_setup(&ep->sys->db_timer, ipa3_ring_doorbell_timer_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 		/* create IPA PM resources for handling polling mode */
+ 		if (sys_in->client == IPA_CLIENT_APPS_WAN_CONS &&
+@@ -1646,14 +1644,14 @@ int ipa3_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 	if (IPA_CLIENT_IS_PROD(sys_in->client) &&
+ 		ipa3_ctx->tx_napi_enable) {
+ 		if (sys_in->client == IPA_CLIENT_APPS_LAN_PROD) {
+-			netif_tx_napi_add(&ipa3_ctx->generic_ndev,
++			netif_napi_add_tx_weight(ipa3_ctx->generic_ndev,
+ 			&ep->sys->napi_tx, tx_completion_func,
+ 			NAPI_TX_WEIGHT);
+ 			ep->sys->napi_tx_enable = ipa3_ctx->tx_napi_enable;
+ 			ep->sys->tx_poll = ipa3_ctx->tx_poll;
+ 		} else if(sys_in->client == IPA_CLIENT_APPS_WAN_PROD ||
+ 			sys_in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_PROD) {
+-			netif_tx_napi_add((struct net_device *)sys_in->priv,
++			netif_napi_add_tx_weight((struct net_device *)sys_in->priv,
+ 			&ep->sys->napi_tx, tx_completion_func,
+ 			NAPI_TX_WEIGHT);
+ 			ep->sys->napi_tx_enable = ipa3_ctx->tx_napi_enable;
+@@ -1672,7 +1670,7 @@ int ipa3_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 
+ 	if (sys_in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) {
+ 		netif_napi_add((struct net_device *)sys_in->priv,
+-			&ep->sys->napi_rx, ipa3_rmnet_ll_rx_poll, NAPI_WEIGHT);
++			&ep->sys->napi_rx, ipa3_rmnet_ll_rx_poll);
+ 		napi_enable(&ep->sys->napi_rx);
+ 	}
+ 
+@@ -7125,7 +7123,7 @@ start_poll:
+ 		napi_complete(ep->sys->napi_obj);
+ 		ret = ipa3_rx_switch_to_intr_mode(ep->sys);
+ 		if (ret == -GSI_STATUS_PENDING_IRQ &&
+-				napi_reschedule(ep->sys->napi_obj))
++				napi_schedule(ep->sys->napi_obj))
+ 			goto start_poll;
+ 
+ 		IPA_ACTIVE_CLIENTS_DEC_EP_NO_BLOCK(ep->client);
+@@ -7229,7 +7227,7 @@ start_poll:
+ 		napi_complete(ep->sys->napi_obj);
+ 		ret = ipa3_rx_switch_to_intr_mode(ep->sys);
+ 		if (ret == -GSI_STATUS_PENDING_IRQ &&
+-				napi_reschedule(ep->sys->napi_obj))
++				napi_schedule(ep->sys->napi_obj))
+ 			goto start_poll;
+ 		IPA_ACTIVE_CLIENTS_DEC_EP_NO_BLOCK(ep->client);
+ 	} else {
+@@ -7458,7 +7456,7 @@ start_poll:
+ 		napi_complete(napi_rx);
+ 		ret = ipa3_rx_switch_to_intr_mode(sys);
+ 		if (ret == -GSI_STATUS_PENDING_IRQ &&
+-				napi_reschedule(napi_rx))
++				napi_schedule(napi_rx))
+ 			goto start_poll;
+ 		IPA_ACTIVE_CLIENTS_DEC_EP_NO_BLOCK(sys->ep->client);
+ 	} else {
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_fmwk.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_fmwk.c
+new file mode 100644
+index 0000000..e3dca97
+--- /dev/null
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_fmwk.c
+@@ -0,0 +1,391 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
++ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
++ *
++ * IPA framework interfaces merged into the IPA driver module.
++ *
++ * Historically these interfaces lived in a separate "ipa_fmwk" module which
++ * sat between the IPA core driver and its clients.  That module is not part of
++ * this build, so the dispatch layer is kept here, next to the core driver.
++ */
++
++#include <linux/ipa.h>
++#include <linux/ipa_usb.h>
++#include <linux/ipa_wdi3.h>
++#include <linux/ipa_wigig.h>
++#include <linux/ipa_eth.h>
++#include <linux/ipa_fmwk.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/list.h>
++
++#include "ipa_i.h"
++
++/**
++ * struct ipa_ready_cb_info - A list of all the registrations
++ *  for an indication of IPA driver readiness
++ *
++ * @link: linked list link
++ * @ready_cb: callback
++ * @user_data: User data
++ *
++ */
++struct ipa_ready_cb_info {
++	struct list_head link;
++	ipa_ready_cb ready_cb;
++	void *user_data;
++};
++
++static bool ipa_fmwk_ready;
++static LIST_HEAD(ipa_ready_cb_list);
++static DEFINE_MUTEX(ipa_fmwk_lock);
++
++/* client provided API tables */
++static struct ipa_usb_data ipa_usb_ops;
++static struct ipa_wdi3_data ipa_wdi3_ops;
++static struct ipa_mhi_data ipa_mhi_ops;
++static struct ipa_wigig_data ipa_wigig_ops;
++static struct ipa_eth_data ipa_eth_ops;
++
++static void ipa_trigger_ipa_ready_cbs(void)
++{
++	struct ipa_ready_cb_info *info;
++	struct ipa_ready_cb_info *next;
++
++	/* Call all the CBs */
++	list_for_each_entry_safe(info, next, &ipa_ready_cb_list, link) {
++		if (info->ready_cb)
++			info->ready_cb(info->user_data);
++
++		list_del(&info->link);
++		kfree(info);
++	}
++}
++
++/* registration API for IPA core module */
++int ipa_fmwk_register_ipa(const struct ipa_core_data *in)
++{
++	(void)in;
++
++	mutex_lock(&ipa_fmwk_lock);
++	ipa_fmwk_ready = true;
++	ipa_trigger_ipa_ready_cbs();
++	mutex_unlock(&ipa_fmwk_lock);
++
++	IPADBG("IPA driver is now in ready state\n");
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_ipa);
++
++bool ipa_is_ready(void)
++{
++	return ipa_fmwk_ready;
++}
++EXPORT_SYMBOL(ipa_is_ready);
++
++int ipa_register_ipa_ready_cb(void (*ipa_ready_cb)(void *user_data),
++	void *user_data)
++{
++	struct ipa_ready_cb_info *cb_info = NULL;
++
++	mutex_lock(&ipa_fmwk_lock);
++	if (ipa_fmwk_ready) {
++		IPADBG("IPA driver finished initialization already\n");
++		mutex_unlock(&ipa_fmwk_lock);
++		return -EEXIST;
++	}
++
++	cb_info = kmalloc(sizeof(struct ipa_ready_cb_info), GFP_KERNEL);
++	if (!cb_info) {
++		mutex_unlock(&ipa_fmwk_lock);
++		return -ENOMEM;
++	}
++
++	cb_info->ready_cb = ipa_ready_cb;
++	cb_info->user_data = user_data;
++
++	list_add_tail(&cb_info->link, &ipa_ready_cb_list);
++	mutex_unlock(&ipa_fmwk_lock);
++
++	return 0;
++}
++EXPORT_SYMBOL(ipa_register_ipa_ready_cb);
++
++/* ipa core driver API wrappers */
++
++int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
++	struct ipa_tx_meta *metadata)
++{
++	return ipa3_tx_dp(dst, skb, metadata);
++}
++EXPORT_SYMBOL(ipa_tx_dp);
++
++enum ipa_hw_type ipa_get_hw_type(void)
++{
++	return ipa_get_hw_type_internal();
++}
++EXPORT_SYMBOL(ipa_get_hw_type);
++
++int ipa_is_vlan_mode(enum ipa_vlan_ifaces iface, bool *res)
++{
++	return ipa3_is_vlan_mode(iface, res);
++}
++EXPORT_SYMBOL(ipa_is_vlan_mode);
++
++bool ipa_get_lan_rx_napi(void)
++{
++	return ipa3_get_lan_rx_napi();
++}
++EXPORT_SYMBOL(ipa_get_lan_rx_napi);
++
++int ipa_dma_init(void)
++{
++	return ipa3_dma_init();
++}
++EXPORT_SYMBOL(ipa_dma_init);
++
++int ipa_dma_enable(void)
++{
++	return ipa3_dma_enable();
++}
++EXPORT_SYMBOL(ipa_dma_enable);
++
++int ipa_dma_disable(void)
++{
++	return ipa3_dma_disable();
++}
++EXPORT_SYMBOL(ipa_dma_disable);
++
++int ipa_dma_sync_memcpy(u64 dest, u64 src, int len)
++{
++	return ipa3_dma_sync_memcpy(dest, src, len);
++}
++EXPORT_SYMBOL(ipa_dma_sync_memcpy);
++
++void ipa_dma_destroy(void)
++{
++	ipa3_dma_destroy();
++}
++EXPORT_SYMBOL(ipa_dma_destroy);
++
++int ipa_get_ep_mapping(enum ipa_client_type client)
++{
++	return ipa3_get_ep_mapping(client);
++}
++EXPORT_SYMBOL(ipa_get_ep_mapping);
++
++int ipa_send_msg(struct ipa_msg_meta *meta, void *buff,
++	ipa_msg_free_fn callback)
++{
++	return ipa3_send_msg(meta, buff, callback);
++}
++EXPORT_SYMBOL(ipa_send_msg);
++
++int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
++{
++	return ipa3_setup_sys_pipe(sys_in, clnt_hdl);
++}
++EXPORT_SYMBOL(ipa_setup_sys_pipe);
++
++int ipa_teardown_sys_pipe(u32 clnt_hdl)
++{
++	return ipa3_teardown_sys_pipe(clnt_hdl);
++}
++EXPORT_SYMBOL(ipa_teardown_sys_pipe);
++
++int ipa_get_wdi_stats(struct IpaHwStatsWDIInfoData_t *stats)
++{
++	return ipa3_get_wdi_stats(stats);
++}
++EXPORT_SYMBOL(ipa_get_wdi_stats);
++
++int ipa_uc_bw_monitor(struct ipa_wdi_bw_info *info)
++{
++	return ipa3_uc_bw_monitor(info);
++}
++EXPORT_SYMBOL(ipa_uc_bw_monitor);
++
++int ipa_cfg_ep_ctrl(u32 clnt_hdl, const struct ipa_ep_cfg_ctrl *ep_ctrl)
++{
++	return ipa3_cfg_ep_ctrl(clnt_hdl, ep_ctrl);
++}
++EXPORT_SYMBOL(ipa_cfg_ep_ctrl);
++
++int ipa_register_intf(const char *name,
++	const struct ipa_tx_intf *tx,
++	const struct ipa_rx_intf *rx)
++{
++	return ipa3_register_intf(name, tx, rx);
++}
++EXPORT_SYMBOL(ipa_register_intf);
++
++const struct ipa_gsi_ep_config *ipa_get_gsi_ep_info(
++	enum ipa_client_type client)
++{
++	return ipa3_get_gsi_ep_info(client);
++}
++EXPORT_SYMBOL(ipa_get_gsi_ep_info);
++
++/* registration API for IPA usb module */
++int ipa_fmwk_register_ipa_usb(const struct ipa_usb_data *in)
++{
++	ipa_usb_ops = *in;
++	IPADBG("ipa_usb registered successfully\n");
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_ipa_usb);
++
++bool ipa_usb_is_teth_prot_connected(enum ipa_usb_teth_prot usb_teth_prot)
++{
++	if (!ipa_usb_ops.ipa_usb_is_teth_prot_connected) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return false;
++	}
++
++	return ipa_usb_ops.ipa_usb_is_teth_prot_connected(usb_teth_prot);
++}
++EXPORT_SYMBOL(ipa_usb_is_teth_prot_connected);
++
++/* registration API for IPA wdi3 module */
++int ipa_fmwk_register_ipa_wdi3(const struct ipa_wdi3_data *in)
++{
++	ipa_wdi3_ops = *in;
++	IPADBG("ipa_wdi3 registered successfully\n");
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_ipa_wdi3);
++
++int ipa_get_wdi_version(void)
++{
++	if (!ipa_wdi3_ops.ipa_get_wdi_version) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return -EPERM;
++	}
++
++	return ipa_wdi3_ops.ipa_get_wdi_version();
++}
++EXPORT_SYMBOL(ipa_get_wdi_version);
++
++bool ipa_wdi_is_tx1_used(void)
++{
++	if (!ipa_wdi3_ops.ipa_wdi_is_tx1_used) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return false;
++	}
++
++	return ipa_wdi3_ops.ipa_wdi_is_tx1_used();
++}
++EXPORT_SYMBOL(ipa_wdi_is_tx1_used);
++
++/* registration API for IPA mhi module */
++int ipa_fmwk_register_ipa_mhi(const struct ipa_mhi_data *in)
++{
++	ipa_mhi_ops = *in;
++	IPADBG("ipa_mhi registered successfully\n");
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_ipa_mhi);
++
++int ipa_mhi_handle_ipa_config_req(struct ipa_config_req_msg_v01 *config_req)
++{
++	if (!ipa_mhi_ops.ipa_mhi_handle_ipa_config_req) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return -EPERM;
++	}
++
++	return ipa_mhi_ops.ipa_mhi_handle_ipa_config_req(config_req);
++}
++EXPORT_SYMBOL(ipa_mhi_handle_ipa_config_req);
++
++/* registration API for IPA wigig module */
++int ipa_fmwk_register_ipa_wigig(const struct ipa_wigig_data *in)
++{
++	ipa_wigig_ops = *in;
++	IPADBG("ipa_wigig registered successfully\n");
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_ipa_wigig);
++
++bool ipa_wigig_is_smmu_enabled(void)
++{
++	if (!ipa_wigig_ops.ipa_wigig_is_smmu_enabled) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return false;
++	}
++
++	return ipa_wigig_ops.ipa_wigig_is_smmu_enabled();
++}
++EXPORT_SYMBOL(ipa_wigig_is_smmu_enabled);
++
++int ipa_wigig_save_regs(void)
++{
++	if (!ipa_wigig_ops.ipa_wigig_save_regs) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return -EPERM;
++	}
++
++	return ipa_wigig_ops.ipa_wigig_save_regs();
++}
++EXPORT_SYMBOL(ipa_wigig_save_regs);
++
++/* registration API for IPA eth module */
++int ipa_fmwk_register_ipa_eth(const struct ipa_eth_data *in)
++{
++	ipa_eth_ops = *in;
++	IPADBG("ipa_eth registered successfully\n");
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_ipa_eth);
++
++enum ipa_client_type ipa_eth_get_ipa_client_type_from_eth_type(
++	enum ipa_eth_client_type eth_client_type,
++	enum ipa_eth_pipe_direction dir)
++{
++	if (!ipa_eth_ops.ipa_eth_get_ipa_client_type_from_eth_type) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return (enum ipa_client_type)-EPERM;
++	}
++
++	return ipa_eth_ops.ipa_eth_get_ipa_client_type_from_eth_type(
++		eth_client_type, dir);
++}
++EXPORT_SYMBOL(ipa_eth_get_ipa_client_type_from_eth_type);
++
++bool ipa_eth_client_exist(
++	enum ipa_eth_client_type eth_client_type, int inst_id)
++{
++	if (!ipa_eth_ops.ipa_eth_client_exist) {
++		WARN(1, "%s was not registered on ipa_fmwk\n", __func__);
++		return false;
++	}
++
++	return ipa_eth_ops.ipa_eth_client_exist(eth_client_type, inst_id);
++}
++EXPORT_SYMBOL(ipa_eth_client_exist);
++
++/* registration API for IPA gsb module */
++int ipa_fmwk_register_gsb(const struct ipa_gsb_data *in)
++{
++	(void)in;
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_gsb);
++
++/* registration API for IPA uc offload module */
++int ipa_fmwk_register_uc_offload(const struct ipa_uc_offload_data *in)
++{
++	(void)in;
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_uc_offload);
++
++/* registration API for IPA qdss module */
++int ipa_fmwk_register_ipa_qdss(const struct ipa_qdss_data *in)
++{
++	(void)in;
++	return 0;
++}
++EXPORT_SYMBOL(ipa_fmwk_register_ipa_qdss);
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_i.h b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
+index e2fc6ff..ee1a2d9 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
+@@ -2524,7 +2524,7 @@ struct ipa3_context {
+ 	bool lan_rx_napi_enable;
+ 	bool tx_napi_enable;
+ 	bool tx_poll;
+-	struct net_device generic_ndev;
++	struct net_device *generic_ndev;
+ 	struct napi_struct napi_lan_rx;
+ 	u32 icc_num_cases;
+ 	u32 icc_num_paths;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c
+index 4941783..b9fb0db 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_intf.c
+@@ -105,7 +105,7 @@ int ipa3_register_intf_ext(const char *name, const struct ipa_tx_intf *tx,
+ 	if (intf == NULL)
+ 		return -ENOMEM;
+ 
+-	strlcpy(intf->name, name, IPA_RESOURCE_NAME_MAX);
++	strscpy(intf->name, name, IPA_RESOURCE_NAME_MAX);
+ 
+ 	if (tx) {
+ 		intf->num_tx_props = tx->num_props;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_nat.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_nat.c
+index 46302c3..3529a61 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_nat.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_nat.c
+@@ -13,7 +13,6 @@
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
+ #include <linux/dma-map-ops.h>
+ #else /* Legacy */
+-#include <linux/dma-noncoherent.h>
+ #endif
+ #include "ipa_i.h"
+ #include "ipahal.h"
+@@ -358,9 +357,9 @@ static int ipa3_nat_ipv6ct_init_device(
+ 		goto bail;
+ 	}
+ 
+-	strlcpy(dev->name, name, IPA_DEV_NAME_MAX_LEN);
++	strscpy(dev->name, name, IPA_DEV_NAME_MAX_LEN);
+ 
+-	dev->class = class_create(THIS_MODULE, name);
++	dev->class = class_create(name);
+ 
+ 	if (IS_ERR(dev->class)) {
+ 		IPAERR("unable to create the class for %s\n", name);
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c
+index c50b3ea..a4f4234 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_odl.c
+@@ -691,7 +691,7 @@ int ipa_odl_init(void)
+ 	mutex_init(&ipa3_odl_ctx->adpl_msg_lock);
+ 	mutex_init(&ipa3_odl_ctx->pipe_lock);
+ 
+-	odl_cdev[loop].class = class_create(THIS_MODULE, "ipa_adpl");
++	odl_cdev[loop].class = class_create("ipa_adpl");
+ 
+ 	if (IS_ERR(odl_cdev[loop].class)) {
+ 		IPAERR("Error: odl_cdev->class NULL\n");
+@@ -727,7 +727,7 @@ int ipa_odl_init(void)
+ 
+ 	loop++;
+ 
+-	odl_cdev[loop].class = class_create(THIS_MODULE, "ipa_odl_ctl");
++	odl_cdev[loop].class = class_create("ipa_odl_ctl");
+ 
+ 	if (IS_ERR(odl_cdev[loop].class)) {
+ 		IPAERR("Error: odl_cdev->class NULL\n");
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
+index c934f70..80036f7 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
+@@ -670,7 +670,7 @@ int ipa_pm_init(struct ipa_pm_init_params *params)
+ 
+ 	/* Populate exception list*/
+ 	for (i = 0; i < params->exception_size; i++) {
+-		strlcpy(clk_scaling->exception_list[i].clients,
++		strscpy(clk_scaling->exception_list[i].clients,
+ 			params->exceptions[i].usecase, IPA_PM_MAX_EX_CL);
+ 		IPA_PM_DBG("Usecase: %s\n", params->exceptions[i].usecase);
+ 
+@@ -699,7 +699,7 @@ int ipa_pm_init(struct ipa_pm_init_params *params)
+ 	/*Adding ipa3_ctx pointer to minidump list*/
+ 	mini_dump = (struct ipa_minidump_data *)kzalloc(sizeof(struct ipa_minidump_data), GFP_KERNEL);
+ 	if (mini_dump != NULL) {
+-		strlcpy(mini_dump->data.owner, "ipa_pm_ctx", sizeof(mini_dump->data.owner));
++		strscpy(mini_dump->data.owner, "ipa_pm_ctx", sizeof(mini_dump->data.owner));
+ 		mini_dump->data.vaddr = (unsigned long)(ipa_pm_ctx);
+ 		mini_dump->data.size = sizeof(*ipa_pm_ctx);
+ 		list_add(&mini_dump->entry, &ipa3_ctx->minidump_list_head);
+@@ -783,7 +783,7 @@ int ipa_pm_register(struct ipa_pm_register_params *params, u32 *hdl)
+ 	INIT_WORK(&client->activate_work, activate_work_func);
+ 
+ 	/* populate fields */
+-	strlcpy(client->name, params->name, IPA_PM_MAX_EX_CL);
++	strscpy(client->name, params->name, IPA_PM_MAX_EX_CL);
+ 	client->callback = params->callback;
+ 	client->callback_params = params->user_data;
+ 	client->group = params->group;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_rt.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_rt.c
+index b3dba33..56cd9e7 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_rt.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_rt.c
+@@ -889,7 +889,7 @@ static struct ipa3_rt_tbl *__ipa_add_rt_tbl(enum ipa_ip_type ip,
+ 
+ 		INIT_LIST_HEAD(&entry->head_rt_rule_list);
+ 		INIT_LIST_HEAD(&entry->link);
+-		strlcpy(entry->name, name, IPA_RESOURCE_NAME_MAX);
++		strscpy(entry->name, name, IPA_RESOURCE_NAME_MAX);
+ 		entry->set = set;
+ 		entry->cookie = IPA_RT_TBL_COOKIE;
+ 		entry->in_sys[IPA_RULE_HASHABLE] = !ipa3_ctx->rt_tbl_hash_lcl[ip];
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_stats.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_stats.c
+index 10b423c..90d4cc0 100755
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_stats.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_stats.c
+@@ -1884,7 +1884,7 @@ static int ipa_tlpd_stats_ioctl_init(void)
+ 	}
+ 	ipa_lnx_stats_ioctl_major = MAJOR(device);
+ 
+-	class = class_create(THIS_MODULE, DRIVER_NAME);
++	class = class_create(DRIVER_NAME);
+ 	if (IS_ERR(class)) {
+ 		IPA_STATS_ERR(":class_create err.\n");
+ 		goto class_err;
+@@ -1918,7 +1918,7 @@ dev_alloc_err:
+ 	return -ENODEV;
+ }
+ 
+-int ipa_tlpd_stats_init()
++int ipa_tlpd_stats_init(void)
+ {
+ 	int ret;
+ 
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h
+index 0c8d9a6..b5a1112 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_trace.h
+@@ -138,7 +138,7 @@ TRACE_EVENT(
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, skb->dev->name);
++		__assign_str(name);
+ 		__entry->skbaddr = skb;
+ 		__entry->protocol = ntohs(skb->protocol);
+ 		__entry->len = skb->len;
+@@ -271,7 +271,7 @@ TRACE_EVENT(
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(name, skb->dev->name);
++		__assign_str(name);
+ 		__entry->skbaddr = skb;
+ 		__entry->protocol = ntohs(skb->protocol);
+ 		__entry->len = skb->len;
+@@ -394,7 +394,7 @@ TRACE_EVENT(
+ /* This part must be outside protection */
+ #undef TRACE_INCLUDE_PATH
+ #ifdef CONFIG_IPA_VENDOR_DLKM
+-#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/dataipa/drivers/platform/msm/ipa/ipa_v3
++#define TRACE_INCLUDE_PATH drivers/platform/msm/ipa/ipa_v3
+ #elif CONFIG_KALAMA_IPA_LE
+ #define TRACE_INCLUDE_PATH ../ipa/ipa_v3
+ #else
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
+index 68c9096..78680df 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
+@@ -6800,7 +6800,7 @@ static void _set_coalescing_disposition(
+ 	}
+ }
+ 
+-void start_coalescing()
++void start_coalescing(void)
+ {
+ 	if ( ipa3_ctx->coal_stopped ) {
+ 		_set_coalescing_disposition(false);
+@@ -6808,7 +6808,7 @@ void start_coalescing()
+ 	}
+ }
+ 
+-void stop_coalescing()
++void stop_coalescing(void)
+ {
+ 	if ( ! ipa3_ctx->coal_stopped ) {
+ 		_set_coalescing_disposition(true);
+@@ -6816,7 +6816,7 @@ void stop_coalescing()
+ 	}
+ }
+ 
+-bool lan_coal_enabled()
++bool lan_coal_enabled(void)
+ {
+ 	if ( ipa3_ctx->ipa_initialization_complete && ipa3_ctx->lan_coal_enable) {
+ 		int ep_idx;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c
+index d5283e5..5ecd591 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/ipa_wigig_i.c
+@@ -1906,7 +1906,7 @@ int ipa_wigig_send_wlan_msg(enum ipa_wlan_event msg_type,
+ 	wlan_msg = kzalloc(sizeof(*wlan_msg), GFP_KERNEL);
+ 	if (wlan_msg == NULL)
+ 		return -ENOMEM;
+-	strlcpy(wlan_msg->name, netdev_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(wlan_msg->name, netdev_name, IPA_RESOURCE_NAME_MAX);
+ 	memcpy(wlan_msg->mac_addr, mac, IPA_MAC_ADDR_SIZE);
+ 	msg_meta.msg_len = sizeof(struct ipa_wlan_msg);
+ 	msg_meta.msg_type = msg_type;
+@@ -1934,7 +1934,7 @@ int ipa_wigig_send_msg(int msg_type,
+ 	wigig_msg = kzalloc(sizeof(struct ipa_wigig_msg), GFP_KERNEL);
+ 	if (wigig_msg == NULL)
+ 		return -ENOMEM;
+-	strlcpy(wigig_msg->name, netdev_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(wigig_msg->name, netdev_name, IPA_RESOURCE_NAME_MAX);
+ 	memcpy(wigig_msg->client_mac_addr, mac, IPA_MAC_ADDR_SIZE);
+ 	if (msg_type == WIGIG_CLIENT_CONNECT)
+ 		wigig_msg->u.ipa_client = client;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 5b9218b..8828503 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -247,7 +247,7 @@ static int ipa3_setup_a7_qmap_hdr(void)
+ 	hdr_entry = &hdr->hdr[0];
+ 	hdr_entry->status = IPA_HDR_TO_DDR_PATTERN;
+ 
+-	strlcpy(hdr_entry->name, IPA_A7_QMAP_HDR_NAME,
++	strscpy(hdr_entry->name, IPA_A7_QMAP_HDR_NAME,
+ 				IPA_RESOURCE_NAME_MAX);
+ 	if (ipa3_ctx_get_type(IPA_HW_TYPE) >= IPA_HW_v4_5 &&
+ 		rmnet_ipa3_ctx->dl_csum_offload_enabled) {
+@@ -384,7 +384,7 @@ static int ipa3_add_qmap_hdr(uint32_t mux_id, uint32_t *hdr_hdl)
+ 	snprintf(hdr_name, IPA_RESOURCE_NAME_MAX, "%s%d",
+ 		 A2_MUX_HDR_NAME_V4_PREF,
+ 		 mux_id);
+-	 strlcpy(hdr_entry->name, hdr_name,
++	 strscpy(hdr_entry->name, hdr_name,
+ 				IPA_RESOURCE_NAME_MAX);
+ 
+ 	if (rmnet_ipa3_ctx->dl_csum_offload_enabled) {
+@@ -470,7 +470,7 @@ static int ipa3_setup_dflt_wan_rt_tables(void)
+ 	rt_rule->commit = 1;
+ 	rt_rule->rule_add_ext_size = sizeof(struct ipa_rt_rule_add_ext_v2);
+ 	rt_rule->ip = IPA_IP_v4;
+-	strlcpy(rt_rule->rt_tbl_name, IPA_DFLT_WAN_RT_TBL_NAME,
++	strscpy(rt_rule->rt_tbl_name, IPA_DFLT_WAN_RT_TBL_NAME,
+ 			IPA_RESOURCE_NAME_MAX);
+ 
+ 	rt_rule_entry = (struct ipa_rt_rule_add_ext_v2 *)rt_rule->rules;
+@@ -572,7 +572,7 @@ static int ipa3_setup_low_lat_rt_rules(void)
+ 	rt_rule->commit = 1;
+ 	rt_rule->rule_add_ext_size = sizeof(struct ipa_rt_rule_add_ext_v2);
+ 	rt_rule->ip = IPA_IP_v4;
+-	strlcpy(rt_rule->rt_tbl_name, IPA_DFLT_WAN_RT_TBL_NAME,
++	strscpy(rt_rule->rt_tbl_name, IPA_DFLT_WAN_RT_TBL_NAME,
+ 			IPA_RESOURCE_NAME_MAX);
+ 
+ 	rt_rule_entry = (struct ipa_rt_rule_add_ext_v2 *)rt_rule->rules;
+@@ -1030,8 +1030,8 @@ static int ipa3_wwan_add_ul_flt_rule_to_ipa(void)
+ 		memcpy(&(flt_rule_entry.rule.eq_attrib),
+ 			&ipa3_qmi_ctx->q6_ul_filter_rule[i].eq_attrib,
+ 			sizeof(struct ipa_ipfltri_rule_eq));
+-		memcpy(&(param->rules[0]), &flt_rule_entry,
+-			sizeof(struct ipa_flt_rule_add));
++		memcpy((void *)(uintptr_t)&(param->rules[0]),
++			&flt_rule_entry, sizeof(struct ipa_flt_rule_add));
+ 		if (ipa3_add_flt_rule((struct ipa_ioc_add_flt_rule *)param)) {
+ 			retval = -EFAULT;
+ 			IPAWANERR("add A7 UL filter rule(%d) failed\n", i);
+@@ -1092,8 +1092,8 @@ static int ipa3_wwan_del_ul_flt_rule_to_ipa(void)
+ 		flt_rule_entry.hdl = ipa3_qmi_ctx->q6_ul_filter_rule_hdl[i];
+ 		/* debug rt-hdl*/
+ 		IPAWANDBG("delete-IPA rule index(%d)\n", i);
+-		memcpy(&(param->hdl[0]), &flt_rule_entry,
+-			sizeof(struct ipa_flt_rule_del));
++		memcpy((void *)(uintptr_t)&(param->hdl[0]),
++			&flt_rule_entry, sizeof(struct ipa_flt_rule_del));
+ 		if (ipa3_del_flt_rule((struct ipa_ioc_del_flt_rule *)param)) {
+ 			IPAWANERR("del A7 UL filter rule(%d) failed\n", i);
+ 			kfree(param);
+@@ -1649,7 +1649,7 @@ static void apps_ipa_packet_receive_notify(void *priv,
+ 			if (dev->stats.rx_packets % IPA_WWAN_RX_SOFTIRQ_THRESH
+ 					== 0) {
+ 				trace_rmnet_ipa_netifni3(dev->stats.rx_packets);
+-				result = netif_rx_ni(skb);
++				result = netif_rx(skb);
+ 			} else {
+ 				trace_rmnet_ipa_netifrx3(dev->stats.rx_packets);
+ 				result = netif_rx(skb);
+@@ -2948,7 +2948,7 @@ static int ipa3_wwan_ioctl(struct net_device *dev, struct ifreq *ifr, void __use
+ 			sizeof(ext_ioctl_data.u.if_name) ?
+ 				sizeof(ext_ioctl_data.u.if_name) :
+ 				sizeof(wan_msg->upstream_ifname);
+-			strlcpy(wan_msg->upstream_ifname,
++			strscpy(wan_msg->upstream_ifname,
+ 				ext_ioctl_data.u.if_name, len);
+ 			wan_msg->upstream_ifname[len-1] = '\0';
+ 			memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+@@ -3226,7 +3226,7 @@ static int rmnet_ipa_send_set_mtu_notification(char *if_name,
+ 	if (!mtu_info)
+ 		return -ENOMEM;
+ 
+-	strlcpy(mtu_info->if_name, if_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(mtu_info->if_name, if_name, IPA_RESOURCE_NAME_MAX);
+ 	mtu_info->mtu_v4 = mtu_v4;
+ 	mtu_info->mtu_v6 = mtu_v6;
+ 	mtu_info->ip_type = ip;
+@@ -3645,7 +3645,7 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 
+ 	if (ipa3_rmnet_res.ipa_napi_enable)
+ 		netif_napi_add(dev, &(rmnet_ipa3_ctx->wwan_priv->napi),
+-		       ipa3_rmnet_poll, NAPI_WEIGHT);
++		       ipa3_rmnet_poll);
+ 	ret = register_netdev(dev);
+ 	if (ret) {
+ 		IPAWANERR("unable to register ipa_netdev %d rc=%d\n",
+@@ -3713,7 +3713,7 @@ wan_ioctl_init_err:
+ 	return ret;
+ }
+ 
+-static int ipa3_wwan_remove(struct platform_device *pdev)
++static void ipa3_wwan_remove(struct platform_device *pdev)
+ {
+ 	int ret, j;
+ 
+@@ -3786,7 +3786,6 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 	rmnet_ipa3_ctx->dl_csum_offload_enabled = false;
+ 	atomic_set(&rmnet_ipa3_ctx->is_initialized, 0);
+ 	IPAWANINFO("rmnet_ipa completed deinitialization\n");
+-	return 0;
+ }
+ 
+ /**
+@@ -6351,7 +6350,7 @@ static ssize_t rmnet_ipa_set_mtu(struct file *file,
+ 	token = strsep(&sptr, " ");
+ 	if (!token)
+ 		return -EINVAL;
+-	strlcpy(if_name, token, IFNAMSIZ);
++	strscpy(if_name, token, IFNAMSIZ);
+ 
+ 	token = strsep(&sptr, " ");
+ 	if (!token)
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c b/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
+index 60f9ad9..1c73ad3 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
+@@ -637,7 +637,7 @@ int ipa3_wan_ioctl_init(void)
+ 	}
+ 	wan_ioctl_major = MAJOR(device);
+ 
+-	class = class_create(THIS_MODULE, DRIVER_NAME);
++	class = class_create(DRIVER_NAME);
+ 	if (IS_ERR(class)) {
+ 		IPAWANERR(":class_create err.\n");
+ 		goto class_err;
+diff --git a/tree/drivers/platform/msm/ipa/ipa_v3/teth_bridge.c b/tree/drivers/platform/msm/ipa/ipa_v3/teth_bridge.c
+index 9f6b486..e84946e 100644
+--- a/tree/drivers/platform/msm/ipa/ipa_v3/teth_bridge.c
++++ b/tree/drivers/platform/msm/ipa/ipa_v3/teth_bridge.c
+@@ -246,7 +246,7 @@ int ipa3_teth_bridge_driver_init(void)
+ 	if (!ipa3_teth_ctx)
+ 		return -ENOMEM;
+ 
+-	ipa3_teth_ctx->class = class_create(THIS_MODULE, TETH_BRIDGE_DRV_NAME);
++	ipa3_teth_ctx->class = class_create(TETH_BRIDGE_DRV_NAME);
+ 
+ 	res = alloc_chrdev_region(&ipa3_teth_ctx->dev_num, 0, 1,
+ 				  TETH_BRIDGE_DRV_NAME);
+diff --git a/tree/drivers/platform/msm/ipa/test/ipa_test_hw_stats.c b/tree/drivers/platform/msm/ipa/test/ipa_test_hw_stats.c
+index 95e563c..c473178 100644
+--- a/tree/drivers/platform/msm/ipa/test/ipa_test_hw_stats.c
++++ b/tree/drivers/platform/msm/ipa/test/ipa_test_hw_stats.c
+@@ -209,9 +209,9 @@ static int ipa_test_hw_stats_add_FnR(void *priv)
+ 	rt_rule->commit = 1;
+ 	rt_rule->ip = IPA_IP_v4;
+ 	rt_lookup.ip = rt_rule->ip;
+-	strlcpy(rt_rule->rt_tbl_name, "V4_RT_TO_USB_CONS",
++	strscpy(rt_rule->rt_tbl_name, "V4_RT_TO_USB_CONS",
+ 		IPA_RESOURCE_NAME_MAX);
+-	strlcpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
+ 	rt_rule->num_rules = 1;
+ 	((struct ipa_rt_rule_add_v2 *)
+ 	rt_rule->rules)[0].rule.dst = IPA_CLIENT_USB_CONS;
+@@ -243,9 +243,9 @@ static int ipa_test_hw_stats_add_FnR(void *priv)
+ 	rt_rule->commit = 1;
+ 	rt_rule->ip = IPA_IP_v6;
+ 	rt_lookup.ip = rt_rule->ip;
+-	strlcpy(rt_rule->rt_tbl_name, "V6_RT_TO_USB_CONS",
++	strscpy(rt_rule->rt_tbl_name, "V6_RT_TO_USB_CONS",
+ 		IPA_RESOURCE_NAME_MAX);
+-	strlcpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
+ 	rt_rule->num_rules = 1;
+ 	((struct ipa_rt_rule_add_v2 *)
+ 	rt_rule->rules)[0].rule.dst = IPA_CLIENT_USB_CONS;
+@@ -277,9 +277,9 @@ static int ipa_test_hw_stats_add_FnR(void *priv)
+ 	rt_rule->commit = 1;
+ 	rt_rule->ip = IPA_IP_v4;
+ 	rt_lookup.ip = rt_rule->ip;
+-	strlcpy(rt_rule->rt_tbl_name, "V4_RT_TO_ODU_CONS",
++	strscpy(rt_rule->rt_tbl_name, "V4_RT_TO_ODU_CONS",
+ 		IPA_RESOURCE_NAME_MAX);
+-	strlcpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
+ 	rt_rule->num_rules = 1;
+ 	((struct ipa_rt_rule_add_v2 *)
+ 	rt_rule->rules)[0].rule.dst = IPA_CLIENT_ODU_EMB_CONS;
+@@ -311,9 +311,9 @@ static int ipa_test_hw_stats_add_FnR(void *priv)
+ 	rt_rule->commit = 1;
+ 	rt_rule->ip = IPA_IP_v6;
+ 	rt_lookup.ip = rt_rule->ip;
+-	strlcpy(rt_rule->rt_tbl_name, "V6_RT_TO_ODU_CONS",
++	strscpy(rt_rule->rt_tbl_name, "V6_RT_TO_ODU_CONS",
+ 		IPA_RESOURCE_NAME_MAX);
+-	strlcpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(rt_lookup.name, rt_rule->rt_tbl_name, IPA_RESOURCE_NAME_MAX);
+ 	rt_rule->num_rules = 1;
+ 	((struct ipa_rt_rule_add_v2 *)
+ 	rt_rule->rules)[0].rule.dst = IPA_CLIENT_ODU_EMB_CONS;
+diff --git a/tree/ipanat/inc/ipa_nat_utils.h b/tree/ipanat/inc/ipa_nat_utils.h
+index 22b99c4..c7c1b6a 100644
+--- a/tree/ipanat/inc/ipa_nat_utils.h
++++ b/tree/ipanat/inc/ipa_nat_utils.h
+@@ -84,9 +84,9 @@
+ #if !defined(MSM_IPA_TESTS) && !defined(FEATURE_IPA_ANDROID)
+ #ifdef USE_GLIB
+ #include <glib.h>
+-#define strlcpy g_strlcpy
++#define strscpy g_strlcpy
+ #else
+-size_t strlcpy(char* dst, const char* src, size_t size);
++size_t strscpy(char* dst, const char* src, size_t size);
+ #endif
+ #endif
+ 
+diff --git a/tree/ipanat/src/ipa_mem_descriptor.c b/tree/ipanat/src/ipa_mem_descriptor.c
+index 4ef5343..25da833 100644
+--- a/tree/ipanat/src/ipa_mem_descriptor.c
++++ b/tree/ipanat/src/ipa_mem_descriptor.c
+@@ -140,7 +140,7 @@ static int MapMemory(
+ 	IPADBG("In\n");
+ 
+ 	ipa_dev_dir_path_len =
+-		strlcpy(device_full_path, IPA_DEV_DIR, IPA_RESOURCE_NAME_MAX);
++		strscpy(device_full_path, IPA_DEV_DIR, IPA_RESOURCE_NAME_MAX);
+ 
+ 	if (ipa_dev_dir_path_len >= IPA_RESOURCE_NAME_MAX)
+ 	{
+@@ -150,7 +150,7 @@ static int MapMemory(
+ 		goto bail;
+ 	}
+ 
+-	strlcpy(device_full_path + ipa_dev_dir_path_len,
++	strscpy(device_full_path + ipa_dev_dir_path_len,
+ 			desc->name, IPA_RESOURCE_NAME_MAX - ipa_dev_dir_path_len);
+ 
+ 	device_fd = open(device_full_path, O_RDWR);
+@@ -287,7 +287,7 @@ void ipa_mem_descriptor_init(
+ {
+ 	IPADBG("In\n");
+ 
+-	strlcpy(desc->name, device_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(desc->name, device_name, IPA_RESOURCE_NAME_MAX);
+ 
+ 	desc->orig_rqst_size      = desc->mmap_size = size;
+ 	desc->table_index         = table_index;
+diff --git a/tree/ipanat/src/ipa_nat_utils.c b/tree/ipanat/src/ipa_nat_utils.c
+index a8fdff6..1783870 100644
+--- a/tree/ipanat/src/ipa_nat_utils.c
++++ b/tree/ipanat/src/ipa_nat_utils.c
+@@ -38,7 +38,7 @@
+ static char dbg_buff[IPA_MAX_MSG_LEN];
+ 
+ #if !defined(MSM_IPA_TESTS) && !defined(USE_GLIB) && !defined(FEATURE_IPA_ANDROID)
+-size_t strlcpy(char* dst, const char* src, size_t size)
++size_t strscpy(char* dst, const char* src, size_t size)
+ {
+ 	size_t i;
+ 
+diff --git a/tree/ipanat/src/ipa_table.c b/tree/ipanat/src/ipa_table.c
+index 0d415b7..5619d99 100644
+--- a/tree/ipanat/src/ipa_table.c
++++ b/tree/ipanat/src/ipa_table.c
+@@ -89,7 +89,7 @@ void ipa_table_init(
+ 
+ 	memset(table, 0, sizeof(ipa_table));
+ 
+-	strlcpy(table->name, table_name, IPA_RESOURCE_NAME_MAX);
++	strscpy(table->name, table_name, IPA_RESOURCE_NAME_MAX);
+ 
+ 	table->nmi             = nmi;
+ 	table->entry_size      = entry_size;
+diff --git a/tree/kernel-tests/Logger.h b/tree/kernel-tests/Logger.h
+index 9e991f5..8aae5dd 100644
+--- a/tree/kernel-tests/Logger.h
++++ b/tree/kernel-tests/Logger.h
+@@ -31,7 +31,7 @@
+ #define LOGGER_H_
+ 
+ #include <stdio.h>
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ 
+ using namespace std;
+ 
+diff --git a/tree/kernel-tests/TestsUtils.h b/tree/kernel-tests/TestsUtils.h
+index 268ae8f..2a4995d 100644
+--- a/tree/kernel-tests/TestsUtils.h
++++ b/tree/kernel-tests/TestsUtils.h
+@@ -30,7 +30,7 @@
+ #ifndef __TESTS_UTILS__H__
+ #define __TESTS_UTILS__H__
+ 
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ #include <vector>
+ #include <string>
+ #include <linux/if_ether.h>
+-- 
+2.56.1
+

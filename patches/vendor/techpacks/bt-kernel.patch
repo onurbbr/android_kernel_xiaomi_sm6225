@@ -1,0 +1,340 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: bluetooth: import the khaje BT power and codec drivers
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/bt-kernel
+
+This patch records the local state of bt-kernel: the 9 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/btfmcodec/btfm_codec.c b/tree/btfmcodec/btfm_codec.c
+index a970e59..fe485d1 100644
+--- a/tree/btfmcodec/btfm_codec.c
++++ b/tree/btfmcodec/btfm_codec.c
+@@ -524,7 +524,7 @@ static int __init btfmcodec_init(void)
+ 	}
+ 
+ 	BTFMCODEC_INFO("creating btfm codec class");
+-	dev_class = class_create(THIS_MODULE, "btfmcodec");
++	dev_class = class_create("btfmcodec");
+ 	if (IS_ERR(dev_class)) {
+ 		ret = PTR_ERR(dev_class);
+ 		BTFMCODEC_ERR("class_create failed ret:%d\n", ret);
+@@ -544,7 +544,7 @@ static int __init btfmcodec_init(void)
+ 	btfmcodec->btfmcodec_dev = btfmcodec_dev;
+ 	refcount_set(&btfmcodec_dev->active_clients, 1);
+ 	mutex_init(&btfmcodec_dev->lock);
+-	strlcpy(btfmcodec_dev->dev_name, "btfmcodec_dev", DEVICE_NAME_MAX_LEN);
++	strscpy(btfmcodec_dev->dev_name, "btfmcodec_dev", DEVICE_NAME_MAX_LEN);
+ 	device_initialize(dev);
+ 	dev->class = dev_class;
+ 	dev->devt = MKDEV(MAJOR(dev_major), btfmcodec_dev->reuse_minor);
+diff --git a/tree/btfmcodec/btfm_codec_interface.c b/tree/btfmcodec/btfm_codec_interface.c
+index b4de1a4..9c6d872 100644
+--- a/tree/btfmcodec/btfm_codec_interface.c
++++ b/tree/btfmcodec/btfm_codec_interface.c
+@@ -322,8 +322,8 @@ static void btfmcodec_dai_shutdown(struct snd_pcm_substream *substream,
+ 	struct btfmcodec_data *btfmcodec = snd_soc_component_get_drvdata(dai->component);
+ 	struct btfmcodec_state_machine *state = &btfmcodec->states;
+ 
+-	BTFMCODEC_DBG("dai->name: %s, dai->id: %d, dai->rate: %d", dai->name,
+-		dai->id, dai->rate);
++	BTFMCODEC_DBG("dai->name: %s, dai->id: %d, dai->symmetric_rate: %d", dai->name,
++		dai->id, dai->symmetric_rate);
+ 
+ 	if (btfmcodec_get_current_transport(state) != IDLE &&
+ 	    btfmcodec_get_current_transport(state) != BT_Connected) {
+@@ -536,12 +536,12 @@ static int btfmcodec_dai_prepare(struct snd_pcm_substream *substream,
+ 	struct hwep_dai_driver *dai_drv = (struct hwep_dai_driver *)
+ 					      btfmcodec_get_dai_drvdata(hwep_info);
+ 	uint8_t *codectype = dai_drv->dai_ops->hwep_codectype;
+-	uint32_t sampling_rate = dai->rate;
++	uint32_t sampling_rate = dai->symmetric_rate;
+ 	uint32_t direction = substream->stream;
+ 	int id = dai->id;
+ 	int ret ;
+ 
+-	BTFMCODEC_INFO("dai->name: %s, dai->id: %d, dai->rate: %d direction: %d",
++	BTFMCODEC_INFO("dai->name: %s, dai->id: %d, dai->symmetric_rate: %d direction: %d",
+ 		dai->name, id, sampling_rate, direction);
+ 
+ 	ret = btfmcodec_check_and_cache_configs(btfmcodec, sampling_rate,
+diff --git a/tree/pwr/btpower.c b/tree/pwr/btpower.c
+index 529a345..18b91b9 100644
+--- a/tree/pwr/btpower.c
++++ b/tree/pwr/btpower.c
+@@ -1306,7 +1306,7 @@ free_pdata:
+ 	return ret;
+ }
+ 
+-static int bt_power_remove(struct platform_device *pdev)
++static void bt_power_remove(struct platform_device *pdev)
+ {
+ 	dev_dbg(&pdev->dev, "%s\n", __func__);
+ 
+@@ -1315,8 +1315,6 @@ static int bt_power_remove(struct platform_device *pdev)
+ 	bt_power_vreg_put();
+ 
+ 	kfree(bt_power_pdata);
+-
+-	return 0;
+ }
+ 
+ int btpower_register_slimdev(struct device *dev)
+@@ -1567,7 +1565,7 @@ static int __init btpower_init(void)
+ 		goto chrdev_err;
+ 	}
+ 
+-	bt_class = class_create(THIS_MODULE, "bt-dev");
++	bt_class = class_create("bt-dev");
+ 	if (IS_ERR(bt_class)) {
+ 		pr_err("%s: coudn't create class\n", __func__);
+ 		ret = -1;
+diff --git a/tree/rtc6226/radio-rtc6226-common.c b/tree/rtc6226/radio-rtc6226-common.c
+index 275a061..0f1b3bc 100644
+--- a/tree/rtc6226/radio-rtc6226-common.c
++++ b/tree/rtc6226/radio-rtc6226-common.c
+@@ -2073,7 +2073,7 @@ static int rtc6226_vidioc_g_audio(struct file *file, void *priv,
+ {
+ 	/* driver constants */
+ 	audio->index = 0;
+-	strlcpy(audio->name, "Radio", sizeof(audio->name));
++	strscpy(audio->name, "Radio", sizeof(audio->name));
+ 	audio->capability = V4L2_AUDCAP_STEREO;
+ 	audio->mode = 0;
+ 
+@@ -2102,7 +2102,7 @@ static int rtc6226_vidioc_g_tuner(struct file *file, void *priv,
+ 		goto done;
+ 
+ 	/* driver constants */
+-	strlcpy(tuner->name, "FM", sizeof(tuner->name));
++	strscpy(tuner->name, "FM", sizeof(tuner->name));
+ 	tuner->type = V4L2_TUNER_RADIO;
+ 	tuner->capability = V4L2_TUNER_CAP_LOW | V4L2_TUNER_CAP_STEREO |
+ 		V4L2_TUNER_CAP_RDS | V4L2_TUNER_CAP_RDS_BLOCK_IO;
+@@ -2325,14 +2325,50 @@ static const struct v4l2_file_operations rtc6226_fops = {
+ /*
+  * rtc6226_ioctl_ops - video device ioctl operations
+  */
++static int rtc6226_vidioc_g_ext_ctrls(struct file *file, void *fh,
++				      struct v4l2_ext_controls *c)
++{
++	int i, ret = 0;
++	for (i = 0; i < c->count; i++) {
++		struct v4l2_control ctrl;
++		ctrl.id = c->controls[i].id;
++		ctrl.value = c->controls[i].value;
++		ret = rtc6226_vidioc_g_ctrl(file, fh, &ctrl);
++		if (ret) {
++			c->error_idx = i;
++			return ret;
++		}
++		c->controls[i].value = ctrl.value;
++	}
++	return 0;
++}
++
++static int rtc6226_vidioc_s_ext_ctrls(struct file *file, void *fh,
++				      struct v4l2_ext_controls *c)
++{
++	int i, ret = 0;
++	for (i = 0; i < c->count; i++) {
++		struct v4l2_control ctrl;
++		ctrl.id = c->controls[i].id;
++		ctrl.value = c->controls[i].value;
++		ret = rtc6226_vidioc_s_ctrl(file, fh, &ctrl);
++		if (ret) {
++			c->error_idx = i;
++			return ret;
++		}
++		c->controls[i].value = ctrl.value;
++	}
++	return 0;
++}
++
+ /* static */
+ const struct v4l2_ioctl_ops rtc6226_ioctl_ops = {
+ 	.vidioc_querycap            =   rtc6226_vidioc_querycap,
+ 	.vidioc_g_audio             =   rtc6226_vidioc_g_audio,
+ 	.vidioc_g_tuner             =   rtc6226_vidioc_g_tuner,
+ 	.vidioc_s_tuner             =   rtc6226_vidioc_s_tuner,
+-	.vidioc_g_ctrl              =   rtc6226_vidioc_g_ctrl,
+-	.vidioc_s_ctrl              =   rtc6226_vidioc_s_ctrl,
++	.vidioc_g_ext_ctrls         =   rtc6226_vidioc_g_ext_ctrls,
++	.vidioc_s_ext_ctrls         =   rtc6226_vidioc_s_ext_ctrls,
+ 	.vidioc_g_frequency         =   rtc6226_vidioc_g_frequency,
+ 	.vidioc_s_frequency         =   rtc6226_vidioc_s_frequency,
+ 	.vidioc_s_hw_freq_seek      =   rtc6226_vidioc_s_hw_freq_seek,
+diff --git a/tree/rtc6226/radio-rtc6226-i2c.c b/tree/rtc6226/radio-rtc6226-i2c.c
+index 0b5d0c7..e1e8198 100644
+--- a/tree/rtc6226/radio-rtc6226-i2c.c
++++ b/tree/rtc6226/radio-rtc6226-i2c.c
+@@ -210,8 +210,8 @@ int rtc6226_vidioc_querycap(struct file *file, void *priv,
+ 	struct v4l2_capability *capability)
+ {
+ 	FMDBG("%s enter\n", __func__);
+-	strlcpy(capability->driver, DRIVER_NAME, sizeof(capability->driver));
+-	strlcpy(capability->card, DRIVER_CARD, sizeof(capability->card));
++	strscpy(capability->driver, DRIVER_NAME, sizeof(capability->driver));
++	strscpy(capability->card, DRIVER_CARD, sizeof(capability->card));
+ 	capability->device_caps = V4L2_CAP_HW_FREQ_SEEK | V4L2_CAP_READWRITE |
+ 		V4L2_CAP_TUNER | V4L2_CAP_RADIO | V4L2_CAP_RDS_CAPTURE;
+ 	capability->capabilities = capability->device_caps |
+@@ -697,8 +697,7 @@ static int rtc6226_dt_parse_vreg_info(struct device *dev,
+ /*
+  * rtc6226_i2c_probe - probe for the device
+  */
+-static int rtc6226_i2c_probe(struct i2c_client *client,
+-	const struct i2c_device_id *id)
++static int rtc6226_i2c_probe(struct i2c_client *client)
+ {
+ 	struct rtc6226_device *radio;
+ 	struct v4l2_device *v4l2_dev;
+@@ -929,7 +928,7 @@ err_vreg:
+ /*
+  * rtc6226_i2c_remove - remove the device
+  */
+-static int rtc6226_i2c_remove(struct i2c_client *client)
++static void rtc6226_i2c_remove(struct i2c_client *client)
+ {
+ 	struct rtc6226_device *radio = i2c_get_clientdata(client);
+ 
+@@ -942,8 +941,6 @@ static int rtc6226_i2c_remove(struct i2c_client *client)
+ 	v4l2_device_unregister(&radio->v4l2_dev);
+ 	kfree(radio);
+ 	FMDBG("%s exit\n", __func__);
+-
+-	return 0;
+ }
+ 
+ #ifdef CONFIG_PM
+diff --git a/tree/rtc6226/radio-rtc6226.h b/tree/rtc6226/radio-rtc6226.h
+index 19d5cb4..db1ef07 100644
+--- a/tree/rtc6226/radio-rtc6226.h
++++ b/tree/rtc6226/radio-rtc6226.h
+@@ -43,12 +43,12 @@
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-dev.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ #include <linux/interrupt.h>
+ #include <linux/of_gpio.h>
+ #include <linux/of_irq.h>
+ #include <linux/kfifo.h>
+-#include <asm/unaligned.h>
++#include <linux/unaligned.h>
+ 
+ #define RW_Kernel_ENG
+ 
+diff --git a/tree/slimbus/btfm_slim.c b/tree/slimbus/btfm_slim.c
+index b53a39e..47f1d96 100644
+--- a/tree/slimbus/btfm_slim.c
++++ b/tree/slimbus/btfm_slim.c
+@@ -687,7 +687,7 @@ static int btfm_slim_probe(struct slim_device *slim)
+ 		goto register_err;
+ 	}
+ 
+-	btfm_slim_class = class_create(THIS_MODULE, "btfmslim-dev");
++	btfm_slim_class = class_create("btfmslim-dev");
+ 	if (IS_ERR(btfm_slim_class)) {
+ 		BTFMSLIM_ERR("%s: coudn't create class\n", __func__);
+ 		ret = -1;
+@@ -742,7 +742,8 @@ static const struct slim_device_id btfm_slim_id[] = {
+ 	.prod_code = 0x220,
+ 	.dev_index = 0x1,
+ 	.instance = 0x0,
+-	}
++	},
++	{}
+ };
+ 
+ MODULE_DEVICE_TABLE(slim, btfm_slim_id);
+diff --git a/tree/slimbus/btfm_slim_codec.c b/tree/slimbus/btfm_slim_codec.c
+index 59a3c0a..1f9da31 100644
+--- a/tree/slimbus/btfm_slim_codec.c
++++ b/tree/slimbus/btfm_slim_codec.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) 2021 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/version.h>
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -113,8 +114,8 @@ static void btfm_slim_dai_shutdown(struct snd_pcm_substream *substream,
+ 	struct btfmslim_ch *ch;
+ 	uint8_t rxport, nchan = 1;
+ 
+-	BTFMSLIM_DBG("dai->name: %s, dai->id: %d, dai->rate: %d", dai->name,
+-		dai->id, dai->rate);
++	BTFMSLIM_DBG("dai->name: %s, dai->id: %d, dai->symmetric_rate: %d", dai->name,
++		dai->id, dai->symmetric_rate);
+ 
+ 	switch (dai->id) {
+ 	case BTFM_FM_SLIM_TX:
+@@ -179,11 +180,11 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
+ 	btfmslim = snd_soc_component_get_drvdata(dai->component);
+ 	btfmslim->direction = substream->stream;
+ 	bt_soc_enable_status = 0;
+-	BTFMSLIM_INFO("dai->name: %s, dai->id: %d, dai->rate: %d direction: %d", dai->name,
+-		dai->id, dai->rate, btfmslim->direction);
++	BTFMSLIM_INFO("dai->name: %s, dai->id: %d, dai->symmetric_rate: %d direction: %d", dai->name,
++		dai->id, dai->symmetric_rate, btfmslim->direction);
+ 
+ 	/* save sample rate */
+-	btfmslim->sample_rate = dai->rate;
++	btfmslim->sample_rate = dai->symmetric_rate;
+ 
+ 	switch (dai->id) {
+ 	case BTFM_FM_SLIM_TX:
+@@ -218,7 +219,7 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
+ 		return ret;
+ 	}
+ 
+-	ret = btfm_slim_enable_ch(btfmslim, ch, rxport, dai->rate, nchan);
++	ret = btfm_slim_enable_ch(btfmslim, ch, rxport, dai->symmetric_rate, nchan);
+ 
+ 	/* save the enable channel status */
+ 	if (ret == 0)
+@@ -233,8 +234,8 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
+ 
+ /* This function will be called once during boot up */
+ static int btfm_slim_dai_set_channel_map(struct snd_soc_dai *dai,
+-				unsigned int tx_num, unsigned int *tx_slot,
+-				unsigned int rx_num, unsigned int *rx_slot)
++				unsigned int tx_num, const unsigned int *tx_slot,
++				unsigned int rx_num, const unsigned int *rx_slot)
+ {
+ 	int ret = 0, i;
+ 	struct btfmslim *btfmslim = snd_soc_component_get_drvdata(dai->component);
+@@ -277,7 +278,7 @@ static int btfm_slim_dai_set_channel_map(struct snd_soc_dai *dai,
+ 	return ret;
+ }
+ 
+-static int btfm_slim_dai_get_channel_map(struct snd_soc_dai *dai,
++static int btfm_slim_dai_get_channel_map(const struct snd_soc_dai *dai,
+ 				 unsigned int *tx_num, unsigned int *tx_slot,
+ 				 unsigned int *rx_num, unsigned int *rx_slot)
+ {
+diff --git a/tree/slimbus/btfm_slim_hw_interface.c b/tree/slimbus/btfm_slim_hw_interface.c
+index bbe1e67..3adb02c 100644
+--- a/tree/slimbus/btfm_slim_hw_interface.c
++++ b/tree/slimbus/btfm_slim_hw_interface.c
+@@ -509,7 +509,7 @@ int btfm_slim_register_hw_ep(struct btfmslim *btfm_slim)
+ 
+ 	/* Copy EP device parameters as intercations will be on the same device */
+ 	hwep_info->dev = dev;
+-	strlcpy(hwep_info->driver_name, BTFMSLIM_DEV_NAME, DEVICE_NAME_MAX_LEN);
++	strscpy(hwep_info->driver_name, BTFMSLIM_DEV_NAME, DEVICE_NAME_MAX_LEN);
+ 	hwep_info->drv = &btfmslim_hw_driver;
+ 	hwep_info->dai_drv = btfmslim_dai_driver;
+ 	hwep_info->num_dai = ARRAY_SIZE(btfmslim_dai_driver);
+-- 
+2.56.1
+

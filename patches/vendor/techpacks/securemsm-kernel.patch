@@ -1,0 +1,749 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: crypto: qcom: import the khaje secure MSM drivers
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/securemsm-kernel
+
+This patch records the local state of securemsm-kernel: the 13 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/config/sec-kernel_defconfig.conf b/tree/config/sec-kernel_defconfig.conf
+index 97498c8..122bf0f 100644
+--- a/tree/config/sec-kernel_defconfig.conf
++++ b/tree/config/sec-kernel_defconfig.conf
+@@ -3,4 +3,4 @@ export CONFIG_CRYPTO_DEV_QCEDEV=m
+ export CONFIG_CRYPTO_DEV_QCRYPTO=m
+ export CONFIG_HDCP_QSEECOM=m
+ export CONFIG_HW_RANDOM_MSM_LEGACY=m
+-export CONFIG_QSEECOM_PROXY=m
++export CONFIG_QSEECOM_PROXY=n
+diff --git a/tree/config/sec-kernel_defconfig.h b/tree/config/sec-kernel_defconfig.h
+index a1e2a60..ae20157 100644
+--- a/tree/config/sec-kernel_defconfig.h
++++ b/tree/config/sec-kernel_defconfig.h
+@@ -1,10 +1,6 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+-/*
+- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved..
+- */
+-
+-#define  CONFIG_QTI_TZ_LOG 1
+-#define  CONFIG_CRYPTO_DEV_QCEDEV 1
+-#define  CONFIG_CRYPTO_DEV_QCRYPTO 1
+-#define  CONFIG_HDCP_QSEECOM 1
+-#define  CONFIG_HW_RANDOM_MSM_LEGACY 1
++#define CONFIG_QTI_TZ_LOG 1
++#define CONFIG_CRYPTO_DEV_QCEDEV 1
++#define CONFIG_CRYPTO_DEV_QCRYPTO 1
++#define CONFIG_HDCP_QSEECOM 1
++#define CONFIG_HW_RANDOM_MSM_LEGACY 1
+diff --git a/tree/crypto-qti/ota_crypto.c b/tree/crypto-qti/ota_crypto.c
+index bce36e7..72da54f 100644
+--- a/tree/crypto-qti/ota_crypto.c
++++ b/tree/crypto-qti/ota_crypto.c
+@@ -673,7 +673,7 @@ static int qcota_probe(struct platform_device *pdev)
+ 		return rc;
+ 	}
+ 
+-	driver_class = class_create(THIS_MODULE, QCOTA_DEV);
++	driver_class = class_create(QCOTA_DEV);
+ 	if (IS_ERR(driver_class)) {
+ 		rc = -ENOMEM;
+ 		pr_err("class_create failed %d\n", rc);
+@@ -765,7 +765,7 @@ exit_unreg_chrdev_region:
+ 	return rc;
+ }
+ 
+-static int qcota_remove(struct platform_device *pdev)
++static void qcota_remove(struct platform_device *pdev)
+ {
+ 	struct ota_dev_control *podev;
+ 	struct ota_qce_dev *pqce;
+@@ -773,7 +773,7 @@ static int qcota_remove(struct platform_device *pdev)
+ 
+ 	pqce = platform_get_drvdata(pdev);
+ 	if (!pqce)
+-		return 0;
++		return;
+ 	if (pqce->qce)
+ 		qce_close(pqce->qce);
+ 
+@@ -798,7 +798,6 @@ ret:
+ 
+ 	tasklet_kill(&pqce->done_tasklet);
+ 	kfree(pqce);
+-	return 0;
+ }
+ 
+ static const struct of_device_id qcota_match[] = {
+diff --git a/tree/crypto-qti/qce50.c b/tree/crypto-qti/qce50.c
+index a617391..b4f2178 100644
+--- a/tree/crypto-qti/qce50.c
++++ b/tree/crypto-qti/qce50.c
+@@ -25,7 +25,7 @@
+ #include <crypto/hash.h>
+ #include <crypto/sha1.h>
+ #include <soc/qcom/socinfo.h>
+-#include <linux/dma-iommu.h>
++#include <linux/iommu.h>
+ #include <linux/iommu.h>
+ 
+ #include "qce.h"
+@@ -3483,7 +3483,7 @@ static void _qce_req_complete(struct qce_device *pce_dev, unsigned int req_info)
+ 
+ static void qce_multireq_timeout(struct timer_list *data)
+ {
+-	struct qce_device *pce_dev = from_timer(pce_dev, data, timer);
++	struct qce_device *pce_dev = timer_container_of(pce_dev, data, timer);
+ 	int ret = 0;
+ 	int last_seq;
+ 	unsigned long flags;
+@@ -3520,7 +3520,7 @@ static void qce_multireq_timeout(struct timer_list *data)
+ 	pce_dev->mode = IN_INTERRUPT_MODE;
+ 	local_irq_restore(flags);
+ 
+-	del_timer(&(pce_dev->timer));
++	timer_delete(&(pce_dev->timer));
+ 	pce_dev->qce_stats.no_of_timeouts++;
+ 	pr_debug("pcedev %d mode switch to INTR\n", pce_dev->dev_no);
+ }
+@@ -6237,7 +6237,7 @@ static int __qce_get_device_tree_data(struct platform_device *pdev,
+ 		struct qce_device *pce_dev)
+ {
+ 	struct resource *resource;
+-	int rc = 0, i = 0;
++	int rc = 0, i = 0, irq;
+ 
+ 	pce_dev->is_shared = of_property_read_bool((&pdev->dev)->of_node,
+ 				"qcom,ce-hw-shared");
+@@ -6367,11 +6367,12 @@ static int __qce_get_device_tree_data(struct platform_device *pdev,
+ 		goto err_getting_bam_info;
+ 	}
+ 
+-	resource  = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
+-	if (resource) {
+-		pce_dev->ce_bam_info.bam_irq = resource->start;
++	irq = platform_get_irq(pdev, 0);
++	if (irq > 0) {
++		pce_dev->ce_bam_info.bam_irq = (uint32_t)irq;
+ 	} else {
+-		pr_err("CRYPTO BAM IRQ unavailable.\n");
++		pr_err("CRYPTO BAM IRQ unavailable (%d).\n", irq);
++		rc = (irq < 0) ? irq : -ENODEV;
+ 		goto err_dev;
+ 	}
+ 	return rc;
+@@ -6631,7 +6632,7 @@ void *qce_open(struct platform_device *pdev, int *rc)
+ 	if (pce_dev->enable_s1_smmu) {
+ 		if (qce_smmu_init(pce_dev)) {
+ 			*rc = -EIO;
+-			goto err_pce_dev;
++			goto err_iobase;
+ 		}
+ 	}
+ 
+@@ -6652,12 +6653,16 @@ void *qce_open(struct platform_device *pdev, int *rc)
+ 	pce_dev->iovec_memsize = TOTAL_IOVEC_SPACE_PER_PIPE *
+ 						MAX_QCE_ALLOC_BAM_REQ * 2;
+ 	pce_dev->iovec_vmem = kzalloc(pce_dev->iovec_memsize, GFP_KERNEL);
+-	if (pce_dev->iovec_vmem == NULL)
++	if (pce_dev->iovec_vmem == NULL) {
++		*rc = -ENOMEM;
+ 		goto err_mem;
++	}
+ 
+ 	pce_dev->dummyreq_in_buf = kzalloc(DUMMY_REQ_DATA_LEN, GFP_KERNEL);
+-	if (pce_dev->dummyreq_in_buf == NULL)
++	if (pce_dev->dummyreq_in_buf == NULL) {
++		*rc = -ENOMEM;
+ 		goto err_mem;
++	}
+ 
+ 	*rc = __qce_init_clk(pce_dev);
+ 	if (*rc)
+diff --git a/tree/crypto-qti/qcedev.c b/tree/crypto-qti/qcedev.c
+index 39b2623..4e16f25 100644
+--- a/tree/crypto-qti/qcedev.c
++++ b/tree/crypto-qti/qcedev.c
+@@ -2638,7 +2638,7 @@ static int qcedev_probe_device(struct platform_device *pdev)
+ 		return rc;
+ 	}
+ 
+-	driver_class = class_create(THIS_MODULE, QCEDEV_DEV);
++	driver_class = class_create(QCEDEV_DEV);
+ 	if (IS_ERR(driver_class)) {
+ 		rc = -ENOMEM;
+ 		pr_err("class_create failed %d\n", rc);
+@@ -2706,13 +2706,13 @@ static int qcedev_probe(struct platform_device *pdev)
+ 	return -EINVAL;
+ };
+ 
+-static int qcedev_remove(struct platform_device *pdev)
++static void qcedev_remove(struct platform_device *pdev)
+ {
+ 	struct qcedev_control *podev;
+ 
+ 	podev = platform_get_drvdata(pdev);
+ 	if (!podev)
+-		return 0;
++		return;
+ 	
+ 	qcedev_ce_high_bw_req(podev, true);
+ 	if (podev->qce)
+@@ -2730,7 +2730,6 @@ static int qcedev_remove(struct platform_device *pdev)
+ 	class_destroy(driver_class);
+ 
+ 	unregister_chrdev_region(qcedev_device_no, 1);
+-	return 0;
+ };
+ 
+ static int qcedev_suspend(struct platform_device *pdev, pm_message_t state)
+@@ -2896,6 +2895,7 @@ static void qcedev_exit(void)
+ 	platform_driver_unregister(&qcedev_plat_driver);
+ }
+ 
++MODULE_IMPORT_NS("DMA_BUF");
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("QTI DEV Crypto driver");
+ 
+diff --git a/tree/crypto-qti/qcedev_smmu.c b/tree/crypto-qti/qcedev_smmu.c
+index 04c7ff2..96ce023 100644
+--- a/tree/crypto-qti/qcedev_smmu.c
++++ b/tree/crypto-qti/qcedev_smmu.c
+@@ -5,7 +5,7 @@
+  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
+  */
+ 
+-#include <linux/dma-iommu.h>
++#include <linux/iommu.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/qcom-dma-mapping.h>
+ #include <linux/list.h>
+diff --git a/tree/crypto-qti/qcedev_smmu.h b/tree/crypto-qti/qcedev_smmu.h
+index 1fe35d2..510cbe3 100644
+--- a/tree/crypto-qti/qcedev_smmu.h
++++ b/tree/crypto-qti/qcedev_smmu.h
+@@ -8,7 +8,7 @@
+ #ifndef _DRIVERS_CRYPTO_PARSE_H_
+ #define _DRIVERS_CRYPTO_PARSE_H_
+ 
+-#include <linux/dma-iommu.h>
++#include <linux/iommu.h>
+ #include <linux/dma-buf.h>
+ #include <linux/dma-direction.h>
+ #include <linux/iommu.h>
+diff --git a/tree/crypto-qti/qcrypto.c b/tree/crypto-qti/qcrypto.c
+index d13e179..8f76a44 100644
+--- a/tree/crypto-qti/qcrypto.c
++++ b/tree/crypto-qti/qcrypto.c
+@@ -664,7 +664,7 @@ static void qcrypto_ce_set_bus(struct crypto_engine *pengine,
+ 
+ static void qcrypto_bw_reaper_timer_callback(struct timer_list *data)
+ {
+-	struct crypto_engine *pengine = from_timer(pengine, data,
++	struct crypto_engine *pengine = timer_container_of(pengine, data,
+ 		bw_reaper_timer);
+ 
+ 	schedule_work(&pengine->bw_reaper_ws);
+@@ -913,7 +913,7 @@ static void _qcrypto_ahash_cra_exit(struct crypto_tfm *tfm)
+ 
+ 
+ static void _crypto_sha_hmac_ahash_req_complete(
+-	struct crypto_async_request *req, int err);
++	void *data, int err);
+ 
+ static int _qcrypto_ahash_hmac_cra_init(struct crypto_tfm *tfm)
+ {
+@@ -1337,7 +1337,7 @@ static void _qcrypto_remove_engine(struct crypto_engine *pengine)
+ 
+ 	cancel_work_sync(&pengine->bw_reaper_ws);
+ 	cancel_work_sync(&pengine->bw_allocate_ws);
+-	del_timer_sync(&pengine->bw_reaper_timer);
++	timer_delete_sync(&pengine->bw_reaper_timer);
+ 
+ 	if (pengine->icc_path)
+ 		icc_put(pengine->icc_path);
+@@ -1360,7 +1360,7 @@ static void _qcrypto_remove_engine(struct crypto_engine *pengine)
+ 	}
+ }
+ 
+-static int _qcrypto_remove(struct platform_device *pdev)
++static void _qcrypto_remove(struct platform_device *pdev)
+ {
+ 	struct crypto_engine *pengine;
+ 	struct crypto_priv *cp;
+@@ -1368,7 +1368,7 @@ static int _qcrypto_remove(struct platform_device *pdev)
+ 	pengine = platform_get_drvdata(pdev);
+ 
+ 	if (!pengine)
+-		return 0;
++		return;
+ 	cp = pengine->pcp;
+ 	mutex_lock(&cp->engine_lock);
+ 	_qcrypto_remove_engine(pengine);
+@@ -1376,7 +1376,6 @@ static int _qcrypto_remove(struct platform_device *pdev)
+ 	if (pengine->qce)
+ 		qce_close(pengine->qce);
+ 	kfree_sensitive(pengine);
+-	return 0;
+ }
+ 
+ static int _qcrypto_check_aes_keylen(struct crypto_priv *cp, unsigned int len)
+@@ -1577,7 +1576,7 @@ again:
+ 
+ 		areq = arsp->async_req;
+ 		local_bh_disable();
+-		areq->complete(areq, arsp->res);
++		areq->complete(areq->data, arsp->res);
+ 		local_bh_enable();
+ 		atomic_dec(&cp->resp_cnt);
+ 	}
+@@ -2338,9 +2337,9 @@ again:
+ 
+ 	spin_unlock_irqrestore(&cp->lock, flags);
+ 	if (backlog_eng)
+-		backlog_eng->complete(backlog_eng, -EINPROGRESS);
++		backlog_eng->complete(backlog_eng->data, -EINPROGRESS);
+ 	if (backlog_cp)
+-		backlog_cp->complete(backlog_cp, -EINPROGRESS);
++		backlog_cp->complete(backlog_cp->data, -EINPROGRESS);
+ 	switch (type) {
+ 	case CRYPTO_ALG_TYPE_SKCIPHER:
+ 		ret = _qcrypto_process_skcipher(pengine, pqcrypto_req_control);
+@@ -3123,17 +3122,17 @@ static void _qcrypto_aead_aes_192_fb_a_cb(struct qcrypto_cipher_req_ctx *rctx,
+ 	rctx->fb_aes_req = NULL;
+ 	rctx->fb_hash_req = NULL;
+ 	kfree(rctx->fb_aes_iv);
+-	areq->complete(areq, res);
++	areq->complete(areq->data, res);
+ }
+ 
+ static void _aead_aes_fb_stage2_ahash_complete(
+-				struct crypto_async_request *base, int err)
++				void *data, int err)
+ {
+ 	struct qcrypto_cipher_req_ctx *rctx;
+ 	struct aead_request *req;
+ 	struct qcrypto_cipher_ctx *ctx;
+ 
+-	rctx = base->data;
++	rctx = data;
+ 	req = rctx->aead_req;
+ 	ctx = crypto_tfm_ctx(req->base.tfm);
+ 	/* copy icv */
+@@ -3158,11 +3157,11 @@ static int _start_aead_aes_fb_stage2_hmac(struct qcrypto_cipher_req_ctx *rctx)
+ }
+ 
+ static void _aead_aes_fb_stage2_decrypt_complete(
+-			struct crypto_async_request *base, int err)
++			void *data, int err)
+ {
+ 	struct qcrypto_cipher_req_ctx *rctx;
+ 
+-	rctx = base->data;
++	rctx = data;
+ 	_qcrypto_aead_aes_192_fb_a_cb(rctx, err);
+ }
+ 
+@@ -3178,13 +3177,13 @@ static int _start_aead_aes_fb_stage2_decrypt(
+ }
+ 
+ static void _aead_aes_fb_stage1_ahash_complete(
+-				struct crypto_async_request *base, int err)
++				void *data, int err)
+ {
+ 	struct qcrypto_cipher_req_ctx *rctx;
+ 	struct aead_request *req;
+ 	struct qcrypto_cipher_ctx *ctx;
+ 
+-	rctx = base->data;
++	rctx = data;
+ 	req = rctx->aead_req;
+ 	ctx = crypto_tfm_ctx(req->base.tfm);
+ 
+@@ -3215,13 +3214,13 @@ ret:
+ }
+ 
+ static void _aead_aes_fb_stage1_encrypt_complete(
+-				struct crypto_async_request *base, int err)
++				void *data, int err)
+ {
+ 	struct qcrypto_cipher_req_ctx *rctx;
+ 	struct aead_request *req;
+ 	struct qcrypto_cipher_ctx *ctx;
+ 
+-	rctx = base->data;
++	rctx = data;
+ 	req = rctx->aead_req;
+ 	ctx = crypto_tfm_ctx(req->base.tfm);
+ 
+@@ -3919,9 +3918,9 @@ static int _sha256_digest(struct ahash_request *req)
+ }
+ 
+ static void _crypto_sha_hmac_ahash_req_complete(
+-	struct crypto_async_request *req, int err)
++	void *data, int err)
+ {
+-	struct completion *ahash_req_complete = req->data;
++	struct completion *ahash_req_complete = data;
+ 
+ 	if (err == -EINPROGRESS)
+ 		return;
+@@ -4245,7 +4244,7 @@ static int _qcrypto_prefix_alg_cra_name(char cra_name[], unsigned int size)
+ 	if (size >= CRYPTO_MAX_ALG_NAME - strlen("qcom-"))
+ 		return -EINVAL;
+ 	strlcat(new_cra_name, cra_name, CRYPTO_MAX_ALG_NAME);
+-	strlcpy(cra_name, new_cra_name, CRYPTO_MAX_ALG_NAME);
++	strscpy(cra_name, new_cra_name, CRYPTO_MAX_ALG_NAME);
+ 	return 0;
+ }
+ 
+@@ -5259,7 +5258,7 @@ static int _qcrypto_engine_in_use(struct crypto_engine *pengine)
+ 
+ static void _qcrypto_do_suspending(struct crypto_engine *pengine)
+ {
+-	del_timer_sync(&pengine->bw_reaper_timer);
++	timer_delete_sync(&pengine->bw_reaper_timer);
+ 	qcrypto_ce_set_bus(pengine, false);
+ }
+ 
+diff --git a/tree/qrng/msm_rng.c b/tree/qrng/msm_rng.c
+index b33e37b..7654c38 100644
+--- a/tree/qrng/msm_rng.c
++++ b/tree/qrng/msm_rng.c
+@@ -325,7 +325,7 @@ static int msm_rng_probe(struct platform_device *pdev)
+ 		goto err_reg_chrdev;
+ 	}
+ 
+-	msm_rng_class = class_create(THIS_MODULE, "msm-rng");
++	msm_rng_class = class_create("msm-rng");
+ 	if (IS_ERR(msm_rng_class)) {
+ 		pr_err("class_create failed\n");
+ 		error = PTR_ERR(msm_rng_class);
+@@ -363,7 +363,7 @@ err_exit:
+ 	return error;
+ }
+ 
+-static int msm_rng_remove(struct platform_device *pdev)
++static void msm_rng_remove(struct platform_device *pdev)
+ {
+ 	struct msm_rng_device *msm_rng_dev = platform_get_drvdata(pdev);
+ 
+@@ -378,7 +378,6 @@ static int msm_rng_remove(struct platform_device *pdev)
+ 
+ 	kfree_sensitive(msm_rng_dev);
+ 	msm_rng_dev_cached = NULL;
+-	return 0;
+ }
+ 
+ static int qrng_get_random(struct crypto_rng *tfm, const u8 *src,
+diff --git a/tree/qseecom/qseecom.c b/tree/qseecom/qseecom.c
+index 2b68e36..b120221 100755
+--- a/tree/qseecom/qseecom.c
++++ b/tree/qseecom/qseecom.c
+@@ -667,7 +667,7 @@ static int qseecom_scm_call2(uint32_t svc_id, uint32_t tz_cmd_id,
+ 				return -ENOMEM;
+ 			req = (struct qseecom_check_app_ireq *)req_buf;
+ 			pr_debug("Lookup app_name = %s\n", req->app_name);
+-			strlcpy(tzbuf, req->app_name, sizeof(req->app_name));
++			strscpy(tzbuf, req->app_name, sizeof(req->app_name));
+ 			qtee_shmbridge_flush_shm_buf(&shm);
+ 			smc_id = TZ_OS_APP_LOOKUP_ID;
+ 			desc.arginfo = TZ_OS_APP_LOOKUP_ID_PARAM_ID;
+@@ -1924,7 +1924,7 @@ static int qseecom_scale_bus_bandwidth_timer(uint32_t mode)
+ 			pr_err("Failed to decrease clk ref count.\n");
+ 			goto err_scale_timer;
+ 		}
+-		del_timer_sync(&(qseecom.bw_scale_down_timer));
++		timer_delete_sync(&(qseecom.bw_scale_down_timer));
+ 		qseecom.timer_running = false;
+ 	}
+ err_scale_timer:
+@@ -2867,7 +2867,7 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
+ 
+ 	req.qsee_cmd_id = QSEOS_APP_LOOKUP_COMMAND;
+ 	load_img_req.img_name[MAX_APP_NAME_SIZE-1] = '\0';
+-	strlcpy(req.app_name, load_img_req.img_name, MAX_APP_NAME_SIZE);
++	strscpy(req.app_name, load_img_req.img_name, MAX_APP_NAME_SIZE);
+ 
+ 	ret = __qseecom_check_app_exists(req, &app_id);
+ 	if (ret < 0)
+@@ -2918,7 +2918,7 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
+ 			load_req.qsee_cmd_id = QSEOS_APP_START_COMMAND;
+ 			load_req.mdt_len = load_img_req.mdt_len;
+ 			load_req.img_len = load_img_req.img_len;
+-			strlcpy(load_req.app_name, load_img_req.img_name,
++			strscpy(load_req.app_name, load_img_req.img_name,
+ 						MAX_APP_NAME_SIZE);
+ 			load_req.phy_addr = (uint32_t)pa;
+ 			cmd_buf = (void *)&load_req;
+@@ -2927,7 +2927,7 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
+ 			load_req_64bit.qsee_cmd_id = QSEOS_APP_START_COMMAND;
+ 			load_req_64bit.mdt_len = load_img_req.mdt_len;
+ 			load_req_64bit.img_len = load_img_req.img_len;
+-			strlcpy(load_req_64bit.app_name, load_img_req.img_name,
++			strscpy(load_req_64bit.app_name, load_img_req.img_name,
+ 						MAX_APP_NAME_SIZE);
+ 			load_req_64bit.phy_addr = (uint64_t)pa;
+ 			cmd_buf = (void *)&load_req_64bit;
+@@ -3017,10 +3017,10 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
+ 		 * thread private data.
+ 		 */
+ 		if (!strcmp(load_img_req.img_name, "keymaste"))
+-			strlcpy(entry->app_name, "keymaster",
++			strscpy(entry->app_name, "keymaster",
+ 					MAX_APP_NAME_SIZE);
+ 		else
+-			strlcpy(entry->app_name, load_img_req.img_name,
++			strscpy(entry->app_name, load_img_req.img_name,
+ 					MAX_APP_NAME_SIZE);
+ 		entry->app_blocked = false;
+ 		entry->blocked_on_listener_id = 0;
+@@ -3037,9 +3037,9 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
+ 	data->client.app_id = app_id;
+ 	data->client.app_arch = load_img_req.app_arch;
+ 	if (!strcmp(load_img_req.img_name, "keymaste"))
+-		strlcpy(data->client.app_name, "keymaster", MAX_APP_NAME_SIZE);
++		strscpy(data->client.app_name, "keymaster", MAX_APP_NAME_SIZE);
+ 	else
+-		strlcpy(data->client.app_name, load_img_req.img_name,
++		strscpy(data->client.app_name, load_img_req.img_name,
+ 					MAX_APP_NAME_SIZE);
+ 	load_img_req.app_id = app_id;
+ 
+@@ -4842,7 +4842,7 @@ static int __qseecom_load_fw(struct qseecom_dev_handle *data, char *appname,
+ 		load_req.qsee_cmd_id = QSEOS_APP_START_COMMAND;
+ 		load_req.mdt_len = load_req.mdt_len;
+ 		load_req.img_len = load_req.img_len;
+-		strlcpy(load_req.app_name, appname, MAX_APP_NAME_SIZE);
++		strscpy(load_req.app_name, appname, MAX_APP_NAME_SIZE);
+ 		load_req.phy_addr = (uint32_t)pa;
+ 		cmd_buf = (void *)&load_req;
+ 		cmd_len = sizeof(struct qseecom_load_app_ireq);
+@@ -4850,7 +4850,7 @@ static int __qseecom_load_fw(struct qseecom_dev_handle *data, char *appname,
+ 		load_req_64bit.qsee_cmd_id = QSEOS_APP_START_COMMAND;
+ 		load_req_64bit.mdt_len = load_req.mdt_len;
+ 		load_req_64bit.img_len = load_req.img_len;
+-		strlcpy(load_req_64bit.app_name, appname, MAX_APP_NAME_SIZE);
++		strscpy(load_req_64bit.app_name, appname, MAX_APP_NAME_SIZE);
+ 		load_req_64bit.phy_addr = (uint64_t)pa;
+ 		cmd_buf = (void *)&load_req_64bit;
+ 		cmd_len = sizeof(struct qseecom_load_app_64bit_ireq);
+@@ -5131,12 +5131,12 @@ static int __qseecom_start_app(struct qseecom_handle **handle,
+ 	init_waitqueue_head(&data->abort_wq);
+ 
+ 	app_ireq.qsee_cmd_id = QSEOS_APP_LOOKUP_COMMAND;
+-	strlcpy(app_ireq.app_name, app_name, MAX_APP_NAME_SIZE);
++	strscpy(app_ireq.app_name, app_name, MAX_APP_NAME_SIZE);
+ 	ret = __qseecom_check_app_exists(app_ireq, &app_id);
+ 	if (ret)
+ 		goto err;
+ 
+-	strlcpy(data->client.app_name, app_name, MAX_APP_NAME_SIZE);
++	strscpy(data->client.app_name, app_name, MAX_APP_NAME_SIZE);
+ 	if (app_id) {
+ 		pr_warn("App id %d for [%s] app exists\n", app_id,
+ 			(char *)app_ireq.app_name);
+@@ -5177,7 +5177,7 @@ static int __qseecom_start_app(struct qseecom_handle **handle,
+ 		}
+ 		entry->app_id = app_id;
+ 		entry->ref_cnt = 1;
+-		strlcpy(entry->app_name, app_name, MAX_APP_NAME_SIZE);
++		strscpy(entry->app_name, app_name, MAX_APP_NAME_SIZE);
+ 		if (__qseecom_get_fw_size(app_name, &fw_size, &app_arch)) {
+ 			ret = -EIO;
+ 			kfree(entry);
+@@ -6063,7 +6063,7 @@ static int qseecom_query_app_loaded(struct qseecom_dev_handle *data,
+ 
+ 	req.qsee_cmd_id = QSEOS_APP_LOOKUP_COMMAND;
+ 	query_req.app_name[MAX_APP_NAME_SIZE-1] = '\0';
+-	strlcpy(req.app_name, query_req.app_name, MAX_APP_NAME_SIZE);
++	strscpy(req.app_name, query_req.app_name, MAX_APP_NAME_SIZE);
+ 
+ 	ret = __qseecom_check_app_exists(req, &app_id);
+ 	if (ret) {
+@@ -6103,7 +6103,7 @@ static int qseecom_query_app_loaded(struct qseecom_dev_handle *data,
+ 			data->client.app_arch = 0;
+ 			query_req.app_arch = 0;
+ 		}
+-		strlcpy(data->client.app_name, query_req.app_name,
++		strscpy(data->client.app_name, query_req.app_name,
+ 				MAX_APP_NAME_SIZE);
+ 		/*
+ 		 * If app was loaded by appsbl before and was not registered,
+@@ -6120,7 +6120,7 @@ static int qseecom_query_app_loaded(struct qseecom_dev_handle *data,
+ 			entry->app_id = app_id;
+ 			entry->ref_cnt = 1;
+ 			entry->app_arch = data->client.app_arch;
+-			strlcpy(entry->app_name, data->client.app_name,
++			strscpy(entry->app_name, data->client.app_name,
+ 				MAX_APP_NAME_SIZE);
+ 			entry->app_blocked = false;
+ 			entry->blocked_on_listener_id = 0;
+@@ -9483,7 +9483,7 @@ static void qseecom_deinit_bus(void)
+ 	qseecom_bus_scale_update_request(qseecom.qsee_perf_client, 0);
+ 	icc_put(qseecom.icc_path);
+ 	cancel_work_sync(&qseecom.bw_inactive_req_ws);
+-	del_timer_sync(&qseecom.bw_scale_down_timer);
++	timer_delete_sync(&qseecom.bw_scale_down_timer);
+ }
+ 
+ static int qseecom_send_app_region(struct platform_device *pdev)
+@@ -9582,7 +9582,7 @@ static int qseecom_reboot_worker(struct notifier_block *nb, unsigned long val, v
+ 
+ 	return rc;
+ }
+-static int qseecom_register_reboot_notifier()
++static int qseecom_register_reboot_notifier(void)
+ {
+ 	int rc = 0;
+ 
+@@ -9602,7 +9602,7 @@ static int qseecom_register_reboot_notifier()
+ static int qseecom_create_device(struct platform_device *pdev)
+ {
+ 	int rc = 0;
+-	qseecom.driver_class = class_create(THIS_MODULE, QSEECOM_DEV);
++	qseecom.driver_class = class_create(QSEECOM_DEV);
+ 	if (IS_ERR(qseecom.driver_class)) {
+ 		rc = PTR_ERR(qseecom.driver_class);
+ 		pr_err("class_create failed %x\n", rc);
+@@ -10000,7 +10000,7 @@ exit_unregister_bridge:
+ }
+ 
+ 
+-static int qseecom_remove(struct platform_device *pdev)
++static void qseecom_remove(struct platform_device *pdev)
+ {
+ 	struct qseecom_registered_kclient_list *kclient = NULL;
+ 	struct qseecom_registered_kclient_list *kclient_tmp = NULL;
+@@ -10044,7 +10044,7 @@ static int qseecom_remove(struct platform_device *pdev)
+ 	qseecom_deinit_clk();
+ 	qseecom_release_ce_data();
+ 	qseecom_deinit_dev();
+-	return ret;
++	return;
+ }
+ 
+ static int qseecom_suspend(struct device *dev)
+@@ -10080,7 +10080,7 @@ static int qseecom_suspend(struct device *dev)
+ 				qseecom.current_mode = INACTIVE;
+ 		}
+ 
+-		del_timer_sync(&(qseecom.bw_scale_down_timer));
++		timer_delete_sync(&(qseecom.bw_scale_down_timer));
+ 		qseecom.timer_running = false;
+ 
+ 		mutex_unlock(&qsee_bw_mutex);
+@@ -10208,3 +10208,5 @@ MODULE_DESCRIPTION("QTI Secure Execution Environment Communicator");
+ 
+ module_init(qseecom_init);
+ module_exit(qseecom_exit);
++
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/tree/smcinvoke/smcinvoke.c b/tree/smcinvoke/smcinvoke.c
+index 7e5b110..754854a 100755
+--- a/tree/smcinvoke/smcinvoke.c
++++ b/tree/smcinvoke/smcinvoke.c
+@@ -232,7 +232,7 @@ struct smcinvoke_msg_hdr {
+ struct smcinvoke_tzcb_req {
+ 	int32_t result;
+ 	struct smcinvoke_msg_hdr hdr;
+-	union smcinvoke_tz_args args[0];
++	union smcinvoke_tz_args args[];
+ };
+ 
+ struct smcinvoke_file_data {
+@@ -247,7 +247,7 @@ struct smcinvoke_piggyback_msg {
+ 	uint32_t version;
+ 	uint32_t op;
+ 	uint32_t counts;
+-	int32_t objs[0];
++	int32_t objs[];
+ };
+ 
+ /* Data structure to hold request coming from TZ */
+@@ -2790,7 +2790,7 @@ static int smcinvoke_probe(struct platform_device *pdev)
+ 		pr_err("chrdev_region failed %d for %s\n", rc, SMCINVOKE_DEV);
+ 		goto exit_destroy_wkthread;
+ 	}
+-	driver_class = class_create(THIS_MODULE, SMCINVOKE_DEV);
++	driver_class = class_create(SMCINVOKE_DEV);
+ 	if (IS_ERR(driver_class)) {
+ 		rc = -ENOMEM;
+ 		pr_err("class_create failed %d\n", rc);
+@@ -2837,7 +2837,7 @@ exit_destroy_wkthread:
+ 	return rc;
+ }
+ 
+-static int smcinvoke_remove(struct platform_device *pdev)
++static void smcinvoke_remove(struct platform_device *pdev)
+ {
+ 	int count = 1;
+ 
+@@ -2846,7 +2846,7 @@ static int smcinvoke_remove(struct platform_device *pdev)
+ 	device_destroy(driver_class, smcinvoke_device_no);
+ 	class_destroy(driver_class);
+ 	unregister_chrdev_region(smcinvoke_device_no, count);
+-	return 0;
++	return;
+ }
+ 
+ static int __maybe_unused smcinvoke_suspend(struct platform_device *pdev,
+@@ -2901,4 +2901,5 @@ module_exit(smcinvoke_exit);
+ 
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("SMC Invoke driver");
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
++MODULE_IMPORT_NS("DMA_BUF");
+diff --git a/tree/smcinvoke/trace_smcinvoke.h b/tree/smcinvoke/trace_smcinvoke.h
+index 97a6606..bfa6695 100644
+--- a/tree/smcinvoke/trace_smcinvoke.h
++++ b/tree/smcinvoke/trace_smcinvoke.h
+@@ -298,7 +298,7 @@ TRACE_EVENT(process_log_info,
+ 		__field(uint32_t,	tzhandle)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(str, buf);
++		__assign_str(str);
+ 		__entry->context_type	= context_type;
+ 		__entry->tzhandle	= tzhandle;
+ 	),
+@@ -352,8 +352,8 @@ TRACE_EVENT(status,
+ 		__string(str2,	status)
+ 	),
+ 	TP_fast_assign(
+-		__assign_str(str,	func);
+-		__assign_str(str2,	status);
++		__assign_str(str);
++		__assign_str(str2);
+ 	),
+ 	TP_printk("%s status=%s", __get_str(str), __get_str(str2))
+ );
+diff --git a/tree/tz_log/tz_log.c b/tree/tz_log/tz_log.c
+index 1191f06..99e3f6b 100755
+--- a/tree/tz_log/tz_log.c
++++ b/tree/tz_log/tz_log.c
+@@ -1944,7 +1944,7 @@ exit_free_diag_buf:
+ 	return -ENXIO;
+ }
+ 
+-static int tz_log_remove(struct platform_device *pdev)
++static void tz_log_remove(struct platform_device *pdev)
+ {
+ 	tzdbg_fs_exit(pdev);
+ 	dma_free_coherent(&pdev->dev, display_buf_size,
+@@ -1953,7 +1953,7 @@ static int tz_log_remove(struct platform_device *pdev)
+ 	tzdbg_free_qsee_log_buf(pdev);
+ 	if (!tzdbg.is_encrypted_log_enabled)
+ 		kfree(tzdbg.diag_buf);
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id tzlog_match[] = {
