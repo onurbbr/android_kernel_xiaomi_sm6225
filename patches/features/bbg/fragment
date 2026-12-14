@@ -1,0 +1,4 @@
+# Baseband Guard, an LSM that refuses writes to the baseband and modem
+# partitions. Order-LAST, so it runs after the access was already allowed.
+CONFIG_BBG=y
+CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,bpf,baseband_guard"
