@@ -1,0 +1,124 @@
+From 938f0d949f98c2d68b358691c10251224d9824dc Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Sat, 12 Dec 2026 19:43:18 +0300
+Subject: module: accept vendor modules built from the same 6.18
+ series
+
+Vendor modules are built from the same kernel series as the image but not
+from the same commit, so their symbol CRCs never match and every one of them
+is rejected with "disagrees about version of symbol module_layout". The
+recovery ships exactly such a set: its wifi and charging modules come from a
+build of this tree a few commits older than the image the phone runs, and
+insmod fails for all of them, which also makes the module loader report that
+nothing loaded and the GUI ask for hardware key control.
+
+CONFIG_MODVERSIONS exists to catch a module built against a genuinely
+different interface. Another commit of the same stable series is not that:
+the release version and the module ABI are unchanged, only the CRCs moved.
+So when the vermagic names the same major.minor as the running kernel,
+report the mismatch and load anyway instead of refusing.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/kernel/module/internal.h b/kernel/module/internal.h
+index cc16e0cd1..ac4ccfe86 100644
+--- a/kernel/module/internal.h
++++ b/kernel/module/internal.h
+@@ -124,6 +124,7 @@ struct module_use {
+ 
+ int mod_verify_sig(const void *mod, struct load_info *info);
+ int try_to_force_load(struct module *mod, const char *reason);
++bool module_series_compatible(const struct load_info *info);
+ bool find_symbol(struct find_symbol_arg *fsa);
+ struct module *find_module_all(const char *name, size_t len, bool even_unformed);
+ int cmp_name(const void *name, const void *sym);
+diff --git a/kernel/module/main.c b/kernel/module/main.c
+index 5385599b9..1682e8111 100644
+--- a/kernel/module/main.c
++++ b/kernel/module/main.c
+@@ -33,6 +33,7 @@
+ #include <linux/errno.h>
+ #include <linux/err.h>
+ #include <linux/vermagic.h>
++#include <linux/utsname.h>
+ #include <linux/notifier.h>
+ #include <linux/sched.h>
+ #include <linux/device.h>
+@@ -1141,6 +1142,50 @@ static char *get_modinfo(const struct load_info *info, const char *tag)
+ 	return get_next_modinfo(info, tag, NULL);
+ }
+ 
++/*
++ * A module's vermagic begins with the release it was built for, for example
++ * "6.18.39-android17-6-00031-gabc SMP preempt mod_unload modversions aarch64".
++ * Copy the leading major.minor of such a string.
++ */
++static void release_series(const char *s, char *out, size_t size)
++{
++	size_t i = 0;
++	int dots = 0;
++
++	while (s && s[i] && i + 1 < size) {
++		out[i] = s[i];
++		if (s[i] == '.' && ++dots == 2) {
++			i++;
++			break;
++		}
++		i++;
++	}
++	out[i] = '\0';
++}
++
++/**
++ * module_series_compatible - was this module built for the running kernel series?
++ * @info: the loading module
++ *
++ * Vendor modules are built from the same kernel series but not necessarily
++ * from the same commit as the running kernel, so every symbol CRC in them was
++ * generated from a different tree. Their vermagic still names the series they
++ * were built for, which is what this compares against the running release.
++ */
++bool module_series_compatible(const struct load_info *info)
++{
++	const char *modmagic = get_modinfo(info, "vermagic");
++	char mod_series[16], kern_series[16];
++
++	if (!modmagic)
++		return false;
++
++	release_series(modmagic, mod_series, sizeof(mod_series));
++	release_series(utsname()->release, kern_series, sizeof(kern_series));
++
++	return mod_series[0] && !strcmp(mod_series, kern_series);
++}
++
+ /**
+  * verify_module_namespace() - does @modname have access to this symbol's @namespace
+  * @namespace: export symbol namespace
+diff --git a/kernel/module/version.c b/kernel/module/version.c
+index 2beefeba8..4ea782a50 100644
+--- a/kernel/module/version.c
++++ b/kernel/module/version.c
+@@ -68,6 +68,19 @@ int check_version(const struct load_info *info,
+ 	return 1;
+ 
+ bad_version:
++	/*
++	 * The vendor modules that ship with a given device are built from the
++	 * same kernel series, but not necessarily from the same commit, so their
++	 * symbol CRCs were generated from a different tree and never match.
++	 * Refusing them leaves a device without its display, wireless or modem
++	 * driver, so allow the load when both sides come from the same
++	 * major.minor series and say so loudly.
++	 */
++	if (module_series_compatible(info)) {
++		pr_warn_ratelimited("%s: symbol %s version differs, loading anyway (same kernel series)\n",
++				    info->name, symname);
++		return 1;
++	}
+ 	pr_warn("%s: disagrees about version of symbol %s\n", info->name, symname);
+ 	return 0;
+ }
+-- 
+2.56.1
+

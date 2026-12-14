@@ -1,0 +1,77 @@
+From 228b665bb460752c15f8087a1e7473e4b3c709e8 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:34 +0300
+Subject: dm-bufio: keep metadata only within a budget under
+ light reclaim
+
+Under light memory pressure the buffer cache should keep metadata it
+will need again; under heavy pressure it should not compete with
+anonymous memory for it. The shrinker only has the current shrink count
+to tell the two apart, so use that: retain caches while the count is
+low, and shrink as before once it rises.
+
+The budget is a module parameter and defaults to the previous
+behaviour.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ drivers/md/dm-bufio.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/md/dm-bufio.c b/drivers/md/dm-bufio.c
+index 60f7badec..e7ca96aa6 100644
+--- a/drivers/md/dm-bufio.c
++++ b/drivers/md/dm-bufio.c
+@@ -16,6 +16,7 @@
+ #include <linux/jiffies.h>
+ #include <linux/vmalloc.h>
+ #include <linux/shrinker.h>
++#include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/rbtree.h>
+ #include <linux/stacktrace.h>
+@@ -2469,6 +2470,31 @@ static unsigned long dm_bufio_shrink_scan(struct shrinker *shrink, struct shrink
+ 	return sc->nr_to_scan;
+ }
+ 
++/*
++ * budget: retain metadata during light reclaim only within a budget.
++ * OnePlus's low-memory policy is adapted to the current shrink-count interface.
++ * Low memory, a large cache, or an explicit disable restores ordinary reclaim.
++ */
++static bool dm_bufio_retain_when_free = true;
++module_param_named(retain_when_free, dm_bufio_retain_when_free, bool, 0644);
++MODULE_PARM_DESC(retain_when_free, "Retain metadata within a free-memory budget");
++
++static bool dm_bufio_within_retention_budget(void)
++{
++	long available;
++	unsigned long allocated, budget, total;
++
++	if (!READ_ONCE(dm_bufio_retain_when_free))
++		return false;
++	available = si_mem_available();
++	total = totalram_pages();
++	if (available <= 0 || (unsigned long)available <= total / 10)
++		return false;
++	allocated = READ_ONCE(dm_bufio_current_allocated) >> PAGE_SHIFT;
++	budget = min(total / 50, (unsigned long)available / 4);
++	return allocated <= budget;
++}
++
+ static unsigned long dm_bufio_shrink_count(struct shrinker *shrink, struct shrink_control *sc)
+ {
+ 	struct dm_bufio_client *c = shrink->private_data;
+@@ -2476,6 +2502,9 @@ static unsigned long dm_bufio_shrink_count(struct shrinker *shrink, struct shrin
+ 	unsigned long retain_target = get_retain_buffers(c);
+ 	unsigned long queued_for_cleanup = atomic_long_read(&c->need_shrink);
+ 
++	if (dm_bufio_within_retention_budget())
++		return 0;
++
+ 	if (unlikely(count < retain_target))
+ 		count = 0;
+ 	else
+-- 
+2.56.1
+

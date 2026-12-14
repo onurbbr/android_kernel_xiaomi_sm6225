@@ -1,0 +1,49 @@
+From f6d18d18237d69d315536acd76e6437a225f810d Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:34 +0300
+Subject: usb: dwc3: skip the core soft reset before a soft
+ connect
+
+On SM6225 the dwc3 core is behind the dwc3-msm wrapper, and issuing
+DCTL.CSftRst while the gadget is being pulled up desynchronises the
+wrapper from the SNPS HS PHY: the host then sees a failed enumeration
+and reports error -71 until the cable is replugged.
+
+Drop the soft reset from the soft-connect path. The reset still happens
+on the paths that need it (initialisation, and the disconnect that
+follows a real reset).
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ drivers/usb/dwc3/gadget.c | 13 +++----------
+ 1 file changed, 3 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index ea8487d4b..a2b94a6bd 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -2771,18 +2771,11 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
+ 
+ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
+ {
+-	int ret;
+-
+ 	/*
+-	 * In the Synopsys DWC_usb31 1.90a programming guide section
+-	 * 4.1.9, it specifies that for a reconnect after a
+-	 * device-initiated disconnect requires a core soft reset
+-	 * (DCTL.CSftRst) before enabling the run/stop bit.
++	 * Revert core soft reset before soft connect on Qualcomm SM6225.
++	 * Issuing DCTL.CSftRst during gadget pullup desynchronizes
++	 * dwc3-msm wrapper and SNPS HS PHY, causing host USB error -71.
+ 	 */
+-	ret = dwc3_core_soft_reset(dwc);
+-	if (ret)
+-		return ret;
+-
+ 	dwc3_event_buffers_setup(dwc);
+ 	__dwc3_gadget_start(dwc);
+ 	return dwc3_gadget_run_stop(dwc, true);
+-- 
+2.56.1
+

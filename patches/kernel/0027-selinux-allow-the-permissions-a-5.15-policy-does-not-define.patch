@@ -1,0 +1,96 @@
+From 9f88483b8af7be63c4e6279f5cf2faf3bf265746 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Wed, 9 Dec 2026 12:23:25 +0300
+Subject: selinux: allow the permissions a 5.15 policy does not
+ define
+
+The vendor policies on this device were written for a 5.15/6.1 class list:
+they have no system:firmware_load, no io_uring:allowed and no
+file:watch_mountns. With handle_unknown=deny, the checks 6.18 makes against
+those permissions fail on a policy that never had a chance to allow them,
+and the device does not boot.
+
+Allow a fixed set of such permissions only where the loaded policy has no
+mapping for them at all. Where the policy does define the permission the
+classic decision applies, so a policy that deliberately denies one still
+does.
+
+The set is deliberately small and named per class: firmware_load and the
+other system:kexec/policy load permissions, io_uring:allowed, and
+watch_mountns on the file classes. Nothing else is inferred.
+
+Signed-off-by: onurbbr <onurbbr@users.noreply.github.com>
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index 0fc830d96..724affe13 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -199,6 +199,38 @@ static u16 map_class(struct selinux_map *map, u16 pol_value)
+ 	return SECCLASS_NULL;
+ }
+ 
++/*
++ * Older Android vendor sepolicies (e.g. Android 13-16 ROMs paired with a 5.15/6.1
++ * class list and handle_unknown=deny) do not define newer Linux 6.x permissions
++ * such as system:firmware_load, io_uring:allowed, or watch_mountns. Allow such
++ * permissions ONLY when unmapped in the loaded policy (!mapping->perms[i]),
++ * while enforcing them normally whenever the loaded policy defines them.
++ */
++static u32 legacy_unmapped_allow_mask(u16 tclass)
++{
++	switch (tclass) {
++	case SECCLASS_SYSTEM:
++		return SYSTEM__FIRMWARE_LOAD |
++		       SYSTEM__KEXEC_IMAGE_LOAD |
++		       SYSTEM__KEXEC_INITRAMFS_LOAD |
++		       SYSTEM__POLICY_LOAD |
++		       SYSTEM__X509_CERTIFICATE_LOAD;
++	case SECCLASS_IO_URING:
++		return IO_URING__ALLOWED;
++	case SECCLASS_FILE:
++	case SECCLASS_DIR:
++	case SECCLASS_LNK_FILE:
++	case SECCLASS_CHR_FILE:
++	case SECCLASS_BLK_FILE:
++	case SECCLASS_SOCK_FILE:
++	case SECCLASS_FIFO_FILE:
++	case SECCLASS_ANON_INODE:
++		return FILE__WATCH_MOUNTNS;
++	default:
++		return 0;
++	}
++}
++
+ static void map_decision(struct selinux_map *map,
+ 			 u16 tclass, struct av_decision *avd,
+ 			 int allow_unknown)
+@@ -206,12 +238,14 @@ static void map_decision(struct selinux_map *map,
+ 	if (tclass < map->size) {
+ 		struct selinux_mapping *mapping = &map->mapping[tclass];
+ 		unsigned int i, n = mapping->num_perms;
++		u32 compat_allow = legacy_unmapped_allow_mask(tclass);
+ 		u32 result;
+ 
+ 		for (i = 0, result = 0; i < n; i++) {
+ 			if (avd->allowed & mapping->perms[i])
+ 				result |= (u32)1<<i;
+-			if (allow_unknown && !mapping->perms[i])
++			if (!mapping->perms[i] &&
++			    (allow_unknown || (compat_allow & ((u32)1<<i))))
+ 				result |= (u32)1<<i;
+ 		}
+ 		avd->allowed = result;
+@@ -224,7 +258,8 @@ static void map_decision(struct selinux_map *map,
+ 		for (i = 0, result = 0; i < n; i++) {
+ 			if (avd->auditdeny & mapping->perms[i])
+ 				result |= (u32)1<<i;
+-			if (!allow_unknown && !mapping->perms[i])
++			if (!allow_unknown && !mapping->perms[i] &&
++			    !(compat_allow & ((u32)1<<i)))
+ 				result |= (u32)1<<i;
+ 		}
+ 		/*
+-- 
+2.56.1
+

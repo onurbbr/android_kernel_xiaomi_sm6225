@@ -1,0 +1,359 @@
+From b9ba0412f3055dcb35ea7244b4d8a3ef17d3bded Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Mon, 14 Dec 2026 16:57:25 +0300
+Subject: zram: add tiered compression
+
+The device's zram is small and the pages written to it are not uniform:
+some compress well with a plain lz4 pass, some need a slower algorithm
+to fit at all. Compressing everything with the same one either wastes
+space or wastes CPU.
+
+Keep lz4 as what happens on the way in, and recompress, in the
+background, the pages that stay untouched for long enough to be worth a
+second look. The thresholds are module parameters; with the feature off
+the driver behaves as before.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
+index b83ffad51..a64aac093 100644
+--- a/drivers/block/zram/zram_drv.c
++++ b/drivers/block/zram/zram_drv.c
+@@ -35,6 +35,9 @@
+ #include <linux/part_stat.h>
+ #include <linux/scatterlist.h>
+ #include <linux/kernel_read_file.h>
++#include <linux/freezer.h>
++#include <linux/kthread.h>
++#include <linux/sched/topology.h>
+ 
+ #include "zram_drv.h"
+ #include "zram_ioctl.h"
+@@ -46,6 +49,63 @@ static DEFINE_MUTEX(zram_index_mutex);
+ static int zram_major;
+ static const char *default_compressor = CONFIG_ZRAM_DEF_COMP;
+ 
++/*
++ * zram_tiered (implemented in the driver; CONFIG_ZRAM_DEF_COMP
++ * is lz4 in this build): pages are compressed with lz4 on the way in, and what then stays untouched
++ * from one round to the next is compressed again with recomp_default, in the background.
++ *  recomp_default    the second algorithm a device starts with, empty for none (read when a
++ *                    device is created and when it is reset)
++ *  recomp_idle_secs  seconds the phone is awake between two rounds (0: no rounds); a write
++ *                    takes effect at once
++ *  recomp_now        write 1: a round now (the module's WebUI, the QEMU test)
++ *  disksize_mb       the size a device gets whatever user space writes to disksize (0: as written)
++ *  recomp_rounds, recomp_ms   rounds run since boot and how long they took (read-only)
++ */
++static char recomp_default[16] = "zstd";
++module_param_string(recomp_default, recomp_default, sizeof(recomp_default), 0644);
++static DECLARE_WAIT_QUEUE_HEAD(zram_recomp_wait);
++static atomic_t recomp_kick = ATOMIC_INIT(0), recomp_now_req = ATOMIC_INIT(0);
++static unsigned int recomp_idle_secs = 600;
++
++static int recomp_idle_secs_set(const char *val, const struct kernel_param *kp)
++{
++	int ret = param_set_uint(val, kp);
++
++	if (!ret) {
++		atomic_set(&recomp_kick, 1);
++		wake_up(&zram_recomp_wait);
++	}
++	return ret;
++}
++
++static const struct kernel_param_ops recomp_idle_secs_ops = {
++	.set = recomp_idle_secs_set,
++	.get = param_get_uint,
++};
++module_param_cb(recomp_idle_secs, &recomp_idle_secs_ops, &recomp_idle_secs, 0644);
++
++static int recomp_now_set(const char *val, const struct kernel_param *kp)
++{
++	bool now;
++	int ret = kstrtobool(val, &now);
++
++	if (!ret && now) {
++		atomic_set(&recomp_now_req, 1);
++		wake_up(&zram_recomp_wait);
++	}
++	return ret;
++}
++
++static const struct kernel_param_ops recomp_now_ops = {
++	.set = recomp_now_set,
++};
++module_param_cb(recomp_now, &recomp_now_ops, NULL, 0200);
++static unsigned int disksize_mb = 16384;
++module_param(disksize_mb, uint, 0644);
++static unsigned long recomp_rounds, recomp_ms;
++module_param(recomp_rounds, ulong, 0444);
++module_param(recomp_ms, ulong, 0444);
++
+ #define ZRAM_MAX_ALGO_NAME_SZ	128
+ 
+ /* Module params (documentation at end) */
+@@ -237,6 +297,9 @@ struct zram_pp_slot {
+ 	struct list_head	entry;
+ };
+ 
++/* post-processing slab: small post-processing records, with kmalloc fallback. */
++static struct kmem_cache *zram_pp_cache;
++
+ struct zram_pp_ctl *init_pp_ctl(void)
+ {
+ 	struct zram_pp_ctl *ctl;
+@@ -259,7 +322,10 @@ static void release_pp_slot(struct zram *zram, struct zram_pp_slot *pps)
+ 	clear_slot_flag(zram, pps->index, ZRAM_PP_SLOT);
+ 	slot_unlock(zram, pps->index);
+ 
+-	kfree(pps);
++	if (zram_pp_cache)
++		kmem_cache_free(zram_pp_cache, pps);
++	else
++		kfree(pps);
+ }
+ 
+ void release_pp_ctl(struct zram *zram, struct zram_pp_ctl *ctl)
+@@ -289,7 +355,9 @@ static bool place_pp_slot(struct zram *zram, struct zram_pp_ctl *ctl,
+ 	struct zram_pp_slot *pps;
+ 	u32 bid;
+ 
+-	pps = kmalloc(sizeof(*pps), GFP_NOIO | __GFP_NOWARN);
++	pps = zram_pp_cache ?
++		kmem_cache_alloc(zram_pp_cache, GFP_NOIO | __GFP_NOWARN) :
++		kmalloc(sizeof(*pps), GFP_NOIO | __GFP_NOWARN);
+ 	if (!pps)
+ 		return false;
+ 
+@@ -1986,6 +2054,27 @@ static void comp_algorithm_set(struct zram *zram, u32 prio, const char *alg)
+ 	zram->comp_algs[prio] = alg;
+ }
+ 
++/* zram_tiered: a device starts with recomp_default as its second algorithm */
++static void zram_set_recomp_default(struct zram *zram)
++{
++#ifdef CONFIG_ZRAM_MULTI_COMP
++	char buf[sizeof(recomp_default)];
++	char *name, *alg;
++
++	strscpy(buf, recomp_default, sizeof(buf));
++	name = strim(buf);	/* a write to the parameter brings its newline */
++	if (!*name)
++		return;
++	if (!zcomp_available_algorithm(name)) {
++		pr_warn("recomp_default: no compressor %s\n", name);
++		return;
++	}
++	alg = kstrdup(name, GFP_KERNEL);
++	if (alg)
++		comp_algorithm_set(zram, ZRAM_SECONDARY_COMP, alg);
++#endif
++}
++
+ static int __comp_algorithm_store(struct zram *zram, u32 prio, const char *buf)
+ {
+ 	char *compressor;
+@@ -3051,6 +3140,136 @@ static ssize_t recompress_store(struct device *dev,
+ 	atomic_set(&zram->pp_in_progress, 0);
+ 	return ret;
+ }
++
++/*
++ * zram_tiered: one round of the cold tier on one device. What the round before marked
++ * idle and nothing touched since (a slot that is read or written loses the mark) is compressed
++ * again with the second algorithm; then every slot is marked again. A slot the second algorithm
++ * cannot make smaller is remembered (ZRAM_INCOMPRESSIBLE) and not tried again. False when it
++ * stopped early: kthread_stop(), or the system freezing for a suspend.
++ */
++static bool zram_recompress_round(struct zram *zram)
++{
++	u64 num_recomp_pages = ULLONG_MAX;
++	struct zram_pp_ctl *ctl = NULL;
++	struct zram_pp_slot *pps;
++	struct page *page = NULL;
++	u32 prio_max = ZRAM_SECONDARY_COMP + 1;
++	bool done = true;
++
++	guard(rwsem_read)(&zram->init_lock);
++	if (!init_done(zram) || zram->num_active_comps < prio_max)
++		return true;
++	/* a recompress or writeback of user space's own is running: next time */
++	if (atomic_xchg(&zram->pp_in_progress, 1))
++		return true;
++
++	page = alloc_page(GFP_KERNEL);
++	if (page)
++		ctl = init_pp_ctl();
++	if (ctl) {
++		scan_slots_for_recompress(zram, RECOMPRESS_IDLE, prio_max, ctl);
++		while ((pps = select_pp_slot(ctl))) {
++			int err = 0;
++
++			if (kthread_should_stop() || freezing(current)) {
++				release_pp_slot(zram, pps);
++				done = false;
++				break;
++			}
++			slot_lock(zram, pps->index);
++			/* as recompress_store(): a prefetched slot is skipped */
++			if (test_slot_flag(zram, pps->index, ZRAM_PP_SLOT) &&
++			    !zram_prefetch_cache_exist(zram, pps->index))
++				err = recompress_slot(zram, pps->index, page,
++						      &num_recomp_pages, 0,
++						      ZRAM_SECONDARY_COMP, prio_max);
++			slot_unlock(zram, pps->index);
++			release_pp_slot(zram, pps);
++			if (err)
++				break;
++			cond_resched();
++		}
++	}
++	if (page)
++		__free_page(page);
++	release_pp_ctl(zram, ctl);
++	if (done)
++		mark_idle(zram, 0);
++	atomic_set(&zram->pp_in_progress, 0);
++	return done;
++}
++
++static struct task_struct *zram_recomp_task;
++
++/* Run background work on the CPUs of the lowest capacity. */
++static void zram_recomp_little(void)
++{
++	unsigned long min = ULONG_MAX;
++	cpumask_var_t mask;
++	int cpu;
++
++	if (!zalloc_cpumask_var(&mask, GFP_KERNEL))
++		return;
++	for_each_online_cpu(cpu)
++		min = min(min, arch_scale_cpu_capacity(cpu));
++	for_each_online_cpu(cpu)
++		if (arch_scale_cpu_capacity(cpu) == min)
++			cpumask_set_cpu(cpu, mask);
++	if (!cpumask_empty(mask))
++		set_cpus_allowed_ptr(current, mask);
++	free_cpumask_var(mask);
++}
++
++static int zram_recomp_thread(void *unused)
++{
++	set_freezable();
++	set_user_nice(current, MAX_NICE);
++	while (!kthread_should_stop()) {
++		unsigned int secs = READ_ONCE(recomp_idle_secs);
++		struct zram *zram;
++		ktime_t start;
++		int id;
++
++		/* jiffies stand still while the system is suspended: this is time awake */
++		wait_event_freezable_timeout(zram_recomp_wait, kthread_should_stop() ||
++					     atomic_read(&recomp_kick) || atomic_read(&recomp_now_req),
++					     (secs ? secs : 600) * (unsigned long)HZ);
++		if (kthread_should_stop())
++			break;
++		/* a new interval: wait again, with it (unless a round was asked for as well) */
++		if (atomic_xchg(&recomp_kick, 0) && !atomic_read(&recomp_now_req))
++			continue;
++		if (!atomic_xchg(&recomp_now_req, 0) && !READ_ONCE(recomp_idle_secs))
++			continue;
++		zram_recomp_little();	/* the capacities are known only once cpufreq is up */
++		start = ktime_get();
++		mutex_lock(&zram_index_mutex);
++		idr_for_each_entry(&zram_index_idr, zram, id)
++			if (!zram_recompress_round(zram))
++				break;
++		mutex_unlock(&zram_index_mutex);
++		recomp_rounds++;
++		recomp_ms += ktime_ms_delta(ktime_get(), start);
++	}
++	return 0;
++}
++
++static void zram_recomp_start(void)
++{
++	zram_recomp_task = kthread_run(zram_recomp_thread, NULL, "zram_recomp");
++	if (IS_ERR(zram_recomp_task))
++		zram_recomp_task = NULL;
++}
++
++static void zram_recomp_stop(void)
++{
++	if (zram_recomp_task)
++		kthread_stop(zram_recomp_task);
++}
++#else
++static inline void zram_recomp_start(void) {}
++static inline void zram_recomp_stop(void) {}
+ #endif
+ 
+ static void zram_bio_discard(struct zram *zram, struct bio *bio)
+@@ -3244,6 +3463,7 @@ static void zram_reset_device(struct zram *zram)
+ 	memset(&zram->stats, 0, sizeof(zram->stats));
+ 	atomic_set(&zram->pp_in_progress, 0);
+ 	reset_bdev(zram);
++	zram_set_recomp_default(zram);	/* zram_tiered */
+ }
+ 
+ static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
+@@ -3258,6 +3478,9 @@ static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
+ 	disksize = memparse(buf, NULL);
+ 	if (!disksize)
+ 		return -EINVAL;
++	/* zram_tiered: disksize_mb decides the size */
++	if (READ_ONCE(disksize_mb))
++		disksize = (u64)READ_ONCE(disksize_mb) << 20;
+ 
+ 	guard(rwsem_write)(&zram->init_lock);
+ 	if (init_done(zram)) {
+@@ -3483,6 +3706,7 @@ static int zram_add(void)
+ 	atomic_set(&zram->pp_in_progress, 0);
+ 	zram_comp_params_reset(zram);
+ 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
++	zram_set_recomp_default(zram);	/* zram_tiered */
+ 
+ 	/* Actual capacity set using sysfs (/sys/block/zram<id>/disksize */
+ 	set_capacity(zram->disk, 0);
+@@ -3634,6 +3858,10 @@ static void destroy_devices(void)
+ 	idr_destroy(&zram_index_idr);
+ 	unregister_blkdev(zram_major, "zram");
+ 	cpuhp_remove_multi_state(CPUHP_ZCOMP_PREPARE);
++#if defined(CONFIG_ZRAM_WRITEBACK) || defined(CONFIG_ZRAM_MULTI_COMP)
++	kmem_cache_destroy(zram_pp_cache);
++	zram_pp_cache = NULL;
++#endif
+ }
+ 
+ static int __init zram_init(void)
+@@ -3664,6 +3892,9 @@ static int __init zram_init(void)
+ 		return -EBUSY;
+ 	}
+ 
++#if defined(CONFIG_ZRAM_WRITEBACK) || defined(CONFIG_ZRAM_MULTI_COMP)
++	zram_pp_cache = KMEM_CACHE(zram_pp_slot, 0);
++#endif
+ 	while (num_devices != 0) {
+ 		mutex_lock(&zram_index_mutex);
+ 		ret = zram_add();
+@@ -3673,6 +3904,7 @@ static int __init zram_init(void)
+ 		num_devices--;
+ 	}
+ 
++	zram_recomp_start();	/* zram_tiered */
+ 	return 0;
+ 
+ out_error:
+@@ -3682,6 +3914,7 @@ static int __init zram_init(void)
+ 
+ static void __exit zram_exit(void)
+ {
++	zram_recomp_stop();	/* zram_tiered */
+ 	destroy_devices();
+ }
+ 
+-- 
+2.56.1
+

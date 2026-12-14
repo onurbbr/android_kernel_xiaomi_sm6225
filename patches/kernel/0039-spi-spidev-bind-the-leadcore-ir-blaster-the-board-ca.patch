@@ -1,0 +1,126 @@
+From 618dede25ca095c620cdaf68192a9c19bb9747a1 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 10:28:54 +0300
+Subject: spi: spidev: bind the leadcore IR blaster the board carries
+
+The board's consumer IR LED hangs off a Geni SPI controller, and the
+device tree names it "lc,ir-spi":
+
+  /soc/qcom,qupv3_0_geni_se@4ac0000/spi@4a80000/device@1
+      compatible = "lc,ir-spi";
+      status = "ok";
+
+spidev only binds the devices listed in its own id tables by design, so
+without an entry the node never gets a /dev/spidevX.Y node and the IR
+daemon has nothing to open. The vendor SPI controller driver (built from
+the vendor tree as spi-msm-geni) sets a six second transfer timeout for
+this LED because it is driven register by register from userspace.
+
+The vendor 5.15 spidev also carries three changes the IR daemon relies
+on, which stock 6.18 does not have:
+
+- the transfer rate of write() is fixed at 960000 Hz;
+- bufsiz defaults to 35000 instead of 4096;
+- write() accepts any length: the count > bufsiz rejection is removed
+  and a buffer of the requested size is allocated when the message does
+  not fit the preallocated one.
+
+Carry them over so the IR blaster works on 6.18 as it does on 5.15.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/drivers/spi/spidev.c b/drivers/spi/spidev.c
+index 4d53c39..127a1af 100644
+--- a/drivers/spi/spidev.c
++++ b/drivers/spi/spidev.c
+@@ -83,7 +83,9 @@ struct spidev_data {
+ static LIST_HEAD(device_list);
+ static DEFINE_MUTEX(device_list_lock);
+ 
+-static unsigned bufsiz = 4096;
++/* 35000 by default, as on the vendor 5.15 kernel: the IR blaster writes
++ * long pulse trains through spidev. */
++static unsigned bufsiz = 35000;
+ module_param(bufsiz, uint, S_IRUGO);
+ MODULE_PARM_DESC(bufsiz, "data bytes in biggest supported SPI message");
+ 
+@@ -102,12 +104,14 @@ spidev_sync_unlocked(struct spi_device *spi, struct spi_message *message)
+ }
+ 
+ static inline ssize_t
+-spidev_sync_write(struct spidev_data *spidev, size_t len)
++spidev_sync_write(struct spidev_data *spidev, const u8 *buf, size_t len)
+ {
+ 	struct spi_transfer	t = {
+-			.tx_buf		= spidev->tx_buffer,
++			.tx_buf		= buf,
+ 			.len		= len,
+-			.speed_hz	= spidev->speed_hz,
++			/* the vendor 5.15 spidev hardcodes 960000 Hz for writes:
++			 * it is the carrier rate the IR LED expects */
++			.speed_hz	= 960000,
+ 		};
+ 	struct spi_message	m;
+ 
+@@ -178,10 +182,7 @@ spidev_write(struct file *filp, const char __user *buf,
+ 	struct spidev_data	*spidev;
+ 	ssize_t			status = -ESHUTDOWN;
+ 	unsigned long		missing;
+-
+-	/* chipselect only toggles at start or end of operation */
+-	if (count > bufsiz)
+-		return -EMSGSIZE;
++	u8			*tx_buf;
+ 
+ 	spidev = filp->private_data;
+ 
+@@ -190,12 +191,31 @@ spidev_write(struct file *filp, const char __user *buf,
+ 	if (spidev->spi == NULL)
+ 		goto err_spi_removed;
+ 
+-	missing = copy_from_user(spidev->tx_buffer, buf, count);
++	/*
++	 * Unlike the stock limit, the vendor 5.15 spidev accepts any write
++	 * length: the IR blaster sends its whole pulse train in one write().
++	 * Use the preallocated buffer when it is large enough, otherwise
++	 * allocate one for this transfer.
++	 */
++	if (count > bufsiz) {
++		tx_buf = kmalloc(count, GFP_KERNEL);
++		if (!tx_buf) {
++			status = -ENOMEM;
++			goto err_spi_removed;
++		}
++	} else {
++		tx_buf = spidev->tx_buffer;
++	}
++
++	missing = copy_from_user(tx_buf, buf, count);
+ 	if (missing == 0)
+-		status = spidev_sync_write(spidev, count);
++		status = spidev_sync_write(spidev, tx_buf, count);
+ 	else
+ 		status = -EFAULT;
+ 
++	if (tx_buf != spidev->tx_buffer)
++		kfree(tx_buf);
++
+ err_spi_removed:
+ 	mutex_unlock(&spidev->spi_lock);
+ 
+@@ -700,6 +720,7 @@ static const struct spi_device_id spidev_spi_ids[] = {
+ 	{ .name = /* semtech */ "sx1301" },
+ 	{ .name = /* silabs */ "em3581" },
+ 	{ .name = /* silabs */ "si3210" },
++	{ .name = /* leadcore */ "ir-spi" },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(spi, spidev_spi_ids);
+@@ -733,6 +754,7 @@ static const struct of_device_id spidev_dt_ids[] = {
+ 	{ .compatible = "semtech,sx1301", .data = &spidev_of_check },
+ 	{ .compatible = "silabs,em3581", .data = &spidev_of_check },
+ 	{ .compatible = "silabs,si3210", .data = &spidev_of_check },
++	{ .compatible = "lc,ir-spi", .data = &spidev_of_check },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, spidev_dt_ids);
