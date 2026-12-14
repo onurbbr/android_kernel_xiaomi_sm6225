@@ -1,0 +1,161 @@
+# tapas / topaz (SM6225, khaje) board fragment
+#
+# build.sh starts from arch/arm64/configs/gki_defconfig and merges this
+# file on top. Everything here is a Qualcomm driver the board needs and the
+# GKI defconfig does not enable, or a deliberate deviation from it.
+#
+# Order of the sections: platform, storage, USB, power, WLAN, Android.
+
+# --- platform ------------------------------------------------------------
+# WALT keeps its per-task state in the GKI dynamic task_struct vendor area.
+# The area is only allocated when this boot argument asks for it (512 bytes,
+# matching sched-walt's struct walt_task_struct); CONFIG_CMDLINE_EXTEND
+# concatenates it with the bootloader command line.
+CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig android_arch_task_struct_size=512"
+# Khaje registers its clocks, interconnect providers, RPM glink, MPM, SCM and
+# remoteproc through the Qualcomm drivers; all of them are modules in
+# vendor_boot.
+CONFIG_COMMON_CLK_QCOM=m
+CONFIG_QCOM_CLK_SMD_RPM=m
+CONFIG_QCOM_SMD_RPM=m
+CONFIG_QCOM_APCS_IPC=m
+CONFIG_QCOM_SMP2P=m
+CONFIG_QCOM_SMEM=m
+CONFIG_QCOM_SCM=m
+CONFIG_QCOM_TZMEM=m
+CONFIG_QCOM_MPM=m
+CONFIG_QCOM_PMIC_GLINK=m
+CONFIG_HWSPINLOCK_QCOM=m
+CONFIG_QCOM_BAM_DMA=m
+CONFIG_QCOM_PIL_INFO=m
+CONFIG_QCOM_MDT_LOADER=m
+CONFIG_QCOM_QMI_HELPERS=m
+CONFIG_QCOM_PDR_HELPERS=m
+CONFIG_QCOM_PDR_MSG=m
+CONFIG_QCOM_PD_MAPPER=m
+CONFIG_QCOM_RPROC_COMMON=m
+CONFIG_QCOM_Q6V5_COMMON=m
+CONFIG_QCOM_Q6V5_PAS=m
+CONFIG_QCOM_INLINE_CRYPTO_ENGINE=m
+# qrtr is the transport the protection-domain mapper and the vendor services
+# talk over; the SMD one and the glink channels ride on the RPM.
+CONFIG_QRTR=m
+CONFIG_QRTR_SMD=m
+CONFIG_RPMSG_QCOM_GLINK=m
+CONFIG_RPMSG_QCOM_GLINK_RPM=m
+CONFIG_RPMSG_QCOM_GLINK_SMEM=m
+CONFIG_RPMSG_QCOM_SMD=m
+
+# Interconnect: the bengal providers are the SM6225 ones, the SMD RPM pair is
+# their bus clock source.
+CONFIG_INTERCONNECT_CLK=m
+CONFIG_INTERCONNECT_QCOM=y
+CONFIG_INTERCONNECT_QCOM_BENGAL=m
+CONFIG_INTERCONNECT_QCOM_SMD_RPM=m
+
+# CPUfreq: kryo uses the generic dt driver; the stock schedutil governor is
+# the default and the tree no longer carries a governor of its own.
+CONFIG_CPU_FREQ_GOV_ONDEMAND=m
+CONFIG_CPU_FREQ_GOV_USERSPACE=m
+
+# --- storage -------------------------------------------------------------
+# UFS 2.2 on the SM6225 (no RPMB over RPM), SD card over SDHCI.
+CONFIG_SCSI_UFS_QCOM=m
+CONFIG_MMC_SDHCI_MSM=m
+CONFIG_MMC_CQHCI=m
+CONFIG_NVMEM_QCOM_QFPROM=m
+# The vendor boot-control HAL (android.hardware.boot@1.2-impl-qti) reaches the
+# UFS boot LUN through gpt-utils, which locates the device by walking
+# /sys/block/<lun>/device/scsi_generic. Without the legacy sg driver that
+# directory does not exist, so every "change the active slot" request fails
+# with "Failed to switch xbl boot partition" even though /dev/ufs-bsg0 is
+# there. The sg chardev is the only thing this turns on.
+CONFIG_CHR_DEV_SG=y
+# zram compresses with lz4; the tiered mode added by this tree recompresses
+# cold pages with the second algorithm at run time.
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+# erofs keeps userdata and vendor_dlkm mountable without a decompression
+# helper process.
+CONFIG_EROFS_FS=y
+CONFIG_EROFS_FS_ZIP=y
+
+# --- SPI -----------------------------------------------------------------
+# The consumer IR blaster sits on a Geni SPI controller:
+#   /soc/qcom,qupv3_0_geni_se@4ac0000/spi@4a80000/device@1
+#       compatible = "lc,ir-spi";
+# The controller is the vendor spi-msm-geni module (the in-tree geni driver
+# matches only "qcom,geni-spi"); spidev hands the child node to the IR daemon,
+# which drives the LED register by register.
+CONFIG_SPI_SPIDEV=y
+
+# --- USB -----------------------------------------------------------------
+CONFIG_USB_DWC3=y
+CONFIG_TYPEC=y
+CONFIG_TYPEC_TCPM=y
+CONFIG_UCSI_PMIC_GLINK=m
+
+# --- power ---------------------------------------------------------------
+CONFIG_POWER_RESET_MSM=y
+CONFIG_REGULATOR_QCOM_SMD_RPM=m
+
+# --- WLAN / Bluetooth ----------------------------------------------------
+# qcacld-3.0 and cnss2 are external modules but register as cfg80211 drivers,
+# so the cfg80211 core has to be there.
+CONFIG_CFG80211=m
+CONFIG_CFG80211_DEFAULT_PS=y
+CONFIG_CFG80211_CRDA_SUPPORT=y
+CONFIG_CFG80211_REQUIRE_SIGNED_REGDB=y
+
+# kbuild generates certs/signing_key.pem in the output tree and signs modules
+# with it during modules_install. This build copies the .ko files directly, so
+# scripts/sign-file signs them here instead; embedding the same certificate is
+# what makes the kernel verify them rather than taint itself with E.
+CONFIG_SYSTEM_TRUSTED_KEYS="certs/signing_key.pem"
+CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS=y
+CONFIG_RFKILL=m
+CONFIG_BT=m
+CONFIG_BT_HCIUART=m
+CONFIG_BT_HCIUART_QCA=y
+
+# --- Android -------------------------------------------------------------
+# Module versioning against the vendor modules, xattrs for tmpfs (needed by
+# the Android runtime), and the selinux= cmdline that init passes.
+CONFIG_EXTENDED_MODVERSIONS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_SECURITY_SELINUX_BOOTPARAM=y
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+CONFIG_SYNC_FILE=y
+CONFIG_DMABUF_HEAPS=y
+
+# --- SM6225 scheduling and reclaim ---------------------------------------
+# The three-tier flash scheduler (patches/kernel 0029) and the proactive
+# watermark cushion (0030). Both are device code carried by the kernel
+# series; this only switches them on. mq-deadline stays registered, so the
+# default can still be changed per queue.
+CONFIG_MQ_IOSCHED_SM6225=y
+CONFIG_MQ_IOSCHED_DEFAULT_SM6225=y
+CONFIG_SM6225_MM_CUSHION=y
+# Android userspace still mounts the cgroup v1 memory controller.
+CONFIG_MEMCG_V1=y
+# Let the workqueue core choose power-efficient workers, and keep RCU
+# callbacks eager so a short idle window does not hold them back.
+CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
+# CONFIG_RCU_LAZY_DEFAULT_OFF is not set
+# fq as the default qdisc so TCP pacing is available without CAKE; BBR and
+# CAKE themselves stay off (see the deviations section).
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_SCH_DEFAULT=y
+CONFIG_DEFAULT_FQ=y
+CONFIG_DEFAULT_NET_SCH="fq"
+
+# --- deviations from gki_defconfig ---------------------------------------
+# The validated 6.18 build ran without UBSAN: UBSAN_TRAP turns any undefined
+# behaviour into a panic on production hardware.
+# CONFIG_UBSAN is not set
+# gki_defconfig enables these two; the board does not use them. The source
+# stays in the tree, only the configuration turns them off.
+# CONFIG_TCP_CONG_BBR is not set
+# CONFIG_NET_SCH_CAKE is not set
