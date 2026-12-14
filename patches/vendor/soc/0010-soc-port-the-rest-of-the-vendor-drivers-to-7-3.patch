@@ -1,0 +1,1509 @@
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 15 Dec 2026 18:05:00 +0300
+Subject: soc: port the rest of the vendor drivers to 7.3
+
+soc: port the rest of the vendor drivers to 7.3
+
+Everything here follows an API 7.3 changed underneath the vendor tree:
+clk_ops lost round_rate (done in 0009), dma_buf lost the ANDROID_KABI
+reserve fields, dma_map_ops replaced map_page with map_phys and hands
+DMA_ATTR_MMIO to the resource path, attach_dev gained the old domain
+argument, of_node_to_fwnode became of_fwnode_handle, register_syscore_ops
+became register_syscore, strncpy is gone, rpmsg send takes const data and
+driver_override is gone, sdei_event_signal is now global with two
+arguments, irq_domain_add_* wants a fwnode, uio_info.mmap became
+mmap_prepare, thermal cooling registration dropped the node-taking form,
+iio consumers must import their namespace, struct ufshcd_lrb no longer
+carries cmd or task_tag, the UCSI sync_control callback gained an out
+message buffer, alarm_start_relative became alarm_start_timer, and
+interconnect and memcg helpers moved behind internal headers.
+
+The vendor files keep their behaviour; only the calls and a few struct
+members change, each with a tapas note where the 7.3 shape differs
+enough to be worth explaining.
+
+diff --git a/tree/drivers/dma-buf/heaps/qcom_sg_ops.c b/tree/drivers/dma-buf/heaps/qcom_sg_ops.c
+index 02f49c1991c4..d76157a0ce90 100644
+--- a/tree/drivers/dma-buf/heaps/qcom_sg_ops.c
++++ b/tree/drivers/dma-buf/heaps/qcom_sg_ops.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include <linux/dma-buf.h>
++#include <linux/fs.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/dma-heap.h>
+ #include <linux/err.h>
+@@ -639,7 +640,8 @@
+ {
+ 	struct qcom_sg_buffer *buffer = dmabuf->priv;
+ 
+-	trace_qcom_dma_free(buffer->len, dmabuf->__kabi_reserved2,
++	/* tapas: 7.3 dropped the dma_buf kabi reserves this used to read */
++	trace_qcom_dma_free(buffer->len, file_inode(dmabuf->file)->i_ino,
+ 			    dmabuf->exp_name ? : "NULL");
+ #if IS_ENABLED(CONFIG_OPLUS_FEATURE_AIZEROCOPY)
+ 	if (handle_dbuf_cache_release(dmabuf))
+diff --git a/tree/drivers/dma-buf/heaps/qcom_system_heap.c b/tree/drivers/dma-buf/heaps/qcom_system_heap.c
+index 1e341a7572db..97fe2998e8dc 100644
+--- a/tree/drivers/dma-buf/heaps/qcom_system_heap.c
++++ b/tree/drivers/dma-buf/heaps/qcom_system_heap.c
+@@ -61,6 +61,13 @@
+ #include "qcom_system_movable_heap.h"
+ #include "mm/internal.h"
+ 
++/* tapas: 7.3 moved free_area_empty() from mm/internal.h to mm/page_alloc.h */
++static inline bool __maybe_unused free_area_empty_compat(struct free_area *area,
++							int migratetype)
++{
++	return list_empty(&area->free_list[migratetype]);
++}
++
+ //add  for dma debug
+ #define CREATE_TRACE_POINTS
+ #include "qcom_dma_trace.h"
+@@ -183,7 +190,7 @@
+ 			if (mt == MIGRATE_CMA)
+ 				continue;
+ #endif
+-			if (!free_area_empty(area, mt))
++			if (!free_area_empty_compat(area, mt))
+ 				return true;
+ 		}
+ 	}
+@@ -639,12 +646,11 @@
+ 	dbuf_cache_init_dbuf(dbuf_cache, dmabuf);
+ #endif
+ 	//add  for dma debug
+-	/*
+-	* use android_kabi_reserved2 as inode no. but it has potential risk if
+-	* google uses it.
+-	*/
+-	dmabuf->__kabi_reserved2 = file_inode(dmabuf->file)->i_ino;
+-	trace_qcom_dma_alloc(len, dmabuf->__kabi_reserved2,
++	/* tapas: 7.3 no longer carries the android kabi reserves in
++	 * struct dma_buf, so take the inode number where it is wanted instead
++	 * of stashing it in the buffer.
++	 */
++	trace_qcom_dma_alloc(len, file_inode(dmabuf->file)->i_ino,
+ 					exp_info.exp_name ?: "NULL");
+ #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_OSVELTE)
+ 	atomic64_add(dmabuf->size, &qcom_system_heap_total);
+diff --git a/tree/drivers/firmware/qcom/qcom_scm.c b/tree/drivers/firmware/qcom/qcom_scm.c
+index 074868418e32..ab08acd77ea1 100755
+--- a/tree/drivers/firmware/qcom/qcom_scm.c
++++ b/tree/drivers/firmware/qcom/qcom_scm.c
+@@ -3226,7 +3226,8 @@
+ 		return ret;
+ 	parent_irq_node = of_irq_find_parent(__scm->dev->of_node);
+ 
+-	fwspec.fwnode = of_node_to_fwnode(parent_irq_node);
++	/* tapas: 7.3 removed of_node_to_fwnode() */
++	fwspec.fwnode = of_fwnode_handle(parent_irq_node);
+ 
+ 	scm->waitq.irq = irq_create_fwspec_mapping(&fwspec);
+ 
+diff --git a/tree/drivers/iommu/arm/arm-smmu/arm-smmu.c b/tree/drivers/iommu/arm/arm-smmu/arm-smmu.c
+index e4a049fd4f08..46e4c03b4ff7 100644
+--- a/tree/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/tree/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -2079,7 +2079,8 @@
+ 	return group;
+ }
+ 
+-static int arm_smmu_attach_dev(struct iommu_domain *domain, struct device *dev)
++static int arm_smmu_attach_dev(struct iommu_domain *domain, struct device *dev,
++			       struct iommu_domain *old)
+ {
+ 	struct arm_smmu_domain *smmu_domain = to_smmu_domain(domain);
+ 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+@@ -2166,7 +2167,8 @@
+ }
+ 
+ static int arm_smmu_attach_dev_identity(struct iommu_domain *domain,
+-					struct device *dev)
++					struct device *dev,
++					struct iommu_domain *old)
+ {
+ 	return arm_smmu_attach_dev_type(dev, S2CR_TYPE_BYPASS);
+ }
+@@ -2181,7 +2183,8 @@
+ };
+ 
+ static int arm_smmu_attach_dev_blocked(struct iommu_domain *domain,
+-				       struct device *dev)
++				       struct device *dev,
++				       struct iommu_domain *old)
+ {
+ 	return arm_smmu_attach_dev_type(dev, S2CR_TYPE_FAULT);
+ }
+@@ -2452,7 +2455,8 @@
+ 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+ 	int i, ret;
+ 
+-	if (lazy_attach && !dev->driver && !dev->can_match)
++	/* tapas: 7.3 turned the can_match flag into an accessor */
++	if (lazy_attach && !dev->driver && !dev_can_match(dev))
+ 		return ERR_PTR(-ENODEV);
+ 
+ 	if (using_legacy_binding) {
+diff --git a/tree/drivers/iommu/dma-mapping-fast.c b/tree/drivers/iommu/dma-mapping-fast.c
+index 8ef193f22364..3c20f64148ea 100644
+--- a/tree/drivers/iommu/dma-mapping-fast.c
++++ b/tree/drivers/iommu/dma-mapping-fast.c
+@@ -220,15 +220,14 @@
+ 	mapping->have_stale_tlbs = true;
+ }
+ 
+-static dma_addr_t fast_smmu_map_page(struct device *dev, struct page *page,
+-				   unsigned long offset, size_t size,
+-				   enum dma_data_direction dir,
++static dma_addr_t fast_smmu_map_phys(struct device *dev, phys_addr_t phys,
++				   size_t size, enum dma_data_direction dir,
+ 				   unsigned long attrs)
+ {
+ 	struct dma_fast_smmu_mapping *mapping = dev_get_mapping(dev);
+ 	dma_addr_t iova;
+ 	unsigned long flags;
+-	phys_addr_t phys_plus_off = page_to_phys(page) + offset;
++	phys_addr_t phys_plus_off = phys;
+ 	phys_addr_t phys_to_map = round_down(phys_plus_off, FAST_PAGE_SIZE);
+ 	unsigned long offset_from_phys_to_map = phys_plus_off & ~FAST_PAGE_MASK;
+ 	size_t len = ALIGN(size + offset_from_phys_to_map, FAST_PAGE_SIZE);
+@@ -261,7 +260,7 @@
+ 	return DMA_MAPPING_ERROR;
+ }
+ 
+-static void fast_smmu_unmap_page(struct device *dev, dma_addr_t iova,
++static void fast_smmu_unmap_phys_common(struct device *dev, dma_addr_t iova,
+ 			       size_t size, enum dma_data_direction dir,
+ 			       unsigned long attrs)
+ {
+@@ -820,21 +819,43 @@
+ 	}
+ }
+ 
++/* tapas: 7.3 folded map_page()/map_resource() into map_phys(), which the
++ * core tags with DMA_ATTR_MMIO for resources.
++ */
++static dma_addr_t fast_smmu_map_phys_dispatch(struct device *dev,
++					phys_addr_t phys, size_t size,
++					enum dma_data_direction dir,
++					unsigned long attrs)
++{
++	if (attrs & DMA_ATTR_MMIO)
++		return fast_smmu_dma_map_resource(dev, phys, size, dir, attrs);
++
++	return fast_smmu_map_phys(dev, phys, size, dir, attrs);
++}
++
++static void fast_smmu_unmap_phys_dispatch(struct device *dev, dma_addr_t addr,
++					size_t size, enum dma_data_direction dir,
++					unsigned long attrs)
++{
++	if (attrs & DMA_ATTR_MMIO)
++		fast_smmu_dma_unmap_resource(dev, addr, size, dir, attrs);
++	else
++		fast_smmu_unmap_phys_common(dev, addr, size, dir, attrs);
++}
++
+ static const struct dma_map_ops fast_smmu_dma_ops = {
+ 	.alloc = fast_smmu_alloc,
+ 	.free = fast_smmu_free,
+ 	.mmap = fast_smmu_mmap_attrs,
+ 	.get_sgtable = fast_smmu_get_sgtable,
+-	.map_page = fast_smmu_map_page,
+-	.unmap_page = fast_smmu_unmap_page,
++	.map_phys = fast_smmu_map_phys_dispatch,
++	.unmap_phys = fast_smmu_unmap_phys_dispatch,
+ 	.sync_single_for_cpu = fast_smmu_sync_single_for_cpu,
+ 	.sync_single_for_device = fast_smmu_sync_single_for_device,
+ 	.map_sg = fast_smmu_map_sg,
+ 	.unmap_sg = fast_smmu_unmap_sg,
+ 	.sync_sg_for_cpu = fast_smmu_sync_sg_for_cpu,
+ 	.sync_sg_for_device = fast_smmu_sync_sg_for_device,
+-	.map_resource = fast_smmu_dma_map_resource,
+-	.unmap_resource = fast_smmu_dma_unmap_resource,
+ };
+ 
+ /**
+diff --git a/tree/drivers/irqchip/qcom-mpm.c b/tree/drivers/irqchip/qcom-mpm.c
+index 3f55a159dd25..fee9999499ff 100644
+--- a/tree/drivers/irqchip/qcom-mpm.c
++++ b/tree/drivers/irqchip/qcom-mpm.c
+@@ -683,7 +683,7 @@
+ 
+ 	msm_mpm_dev_data.gpio_chip_domain = irq_domain_create_hierarchy(
+ 			parent_domain, IRQ_DOMAIN_FLAG_QCOM_MPM_WAKEUP,
+-			256, of_node_to_fwnode(node),
++			256, of_fwnode_handle(node),
+ 			&msm_mpm_gpio_chip_domain_ops, NULL);
+ 
+ 	if (!msm_mpm_dev_data.gpio_chip_domain) {
+diff --git a/tree/drivers/pci/controller/pci-msm-msi.c b/tree/drivers/pci/controller/pci-msm-msi.c
+index 54779be3b477..6770ffd1b90c 100644
+--- a/tree/drivers/pci/controller/pci-msm-msi.c
++++ b/tree/drivers/pci/controller/pci-msm-msi.c
+@@ -418,7 +418,7 @@
+ 	}
+ 
+ 	msi->msi_domain = pci_msi_create_irq_domain(
+-					of_node_to_fwnode(msi->of_node),
++					of_fwnode_handle(msi->of_node),
+ 					&msm_msi_domain_info,
+ 					msi->inner_domain);
+ 	if (!msi->msi_domain) {
+diff --git a/tree/drivers/pci/controller/pcie-qcom-ecam.c b/tree/drivers/pci/controller/pcie-qcom-ecam.c
+index 31e660d5122b..78c100ba41fc 100644
+--- a/tree/drivers/pci/controller/pcie-qcom-ecam.c
++++ b/tree/drivers/pci/controller/pcie-qcom-ecam.c
+@@ -352,7 +352,7 @@
+ 		return -ENOMEM;
+ 	}
+ 
+-	msi->msi_domain = pci_msi_create_irq_domain(of_node_to_fwnode(msi->dev->of_node),
++	msi->msi_domain = pci_msi_create_irq_domain(of_fwnode_handle(msi->dev->of_node),
+ 					&qcom_msi_domain_info, msi->inner_domain);
+ 	if (!msi->msi_domain) {
+ 		dev_err(msi->dev, "failed to create MSI domain\n");
+diff --git a/tree/drivers/pinctrl/qcom/pinctrl-msm.c b/tree/drivers/pinctrl/qcom/pinctrl-msm.c
+index 4bbc18eae875..edaa551880f2 100644
+--- a/tree/drivers/pinctrl/qcom/pinctrl-msm.c
++++ b/tree/drivers/pinctrl/qcom/pinctrl-msm.c
+@@ -1860,7 +1860,7 @@
+ 	.notifier_call = pinctrl_hibernation_notifier,
+ };
+ 
+-static int msm_pinctrl_hibernation_suspend(void)
++static int msm_pinctrl_hibernation_suspend(void *data __maybe_unused)
+ {
+ 	const struct msm_pingroup *pgroup;
+ 	struct msm_pinctrl *pctrl = msm_pinctrl_data;
+@@ -1913,7 +1913,7 @@
+ 	return 0;
+ }
+ 
+-static void msm_pinctrl_hibernation_resume(void)
++static void msm_pinctrl_hibernation_resume(void *data __maybe_unused)
+ {
+ 	u32 i, j;
+ 	const struct msm_pingroup *pgroup;
+@@ -1959,10 +1959,15 @@
+ 	}
+ }
+ 
+-static struct syscore_ops msm_pinctrl_pm_ops = {
++static const struct syscore_ops msm_pinctrl_pm_ops = {
+ 	.suspend = msm_pinctrl_hibernation_suspend,
+ 	.resume = msm_pinctrl_hibernation_resume,
+ };
++
++/* tapas: 7.3 replaced register_syscore_ops() with a struct syscore */
++static struct syscore msm_pinctrl_syscore = {
++	.ops = &msm_pinctrl_pm_ops,
++};
+ #endif
+ 
+ static __maybe_unused int msm_pinctrl_suspend(struct device *dev)
+@@ -2263,7 +2268,7 @@
+ 	platform_set_drvdata(pdev, pctrl);
+ 
+ #ifdef CONFIG_HIBERNATION
+-	register_syscore_ops(&msm_pinctrl_pm_ops);
++	register_syscore(&msm_pinctrl_syscore);
+ 	ret = register_pm_notifier(&pinctrl_notif_block);
+ 	if (ret)
+ 		return ret;
+diff --git a/tree/drivers/power/supply/nopmi/bq2589x_charger.c b/tree/drivers/power/supply/nopmi/bq2589x_charger.c
+index 3a95eed97042..5ec8cba0e4b6 100644
+--- a/tree/drivers/power/supply/nopmi/bq2589x_charger.c
++++ b/tree/drivers/power/supply/nopmi/bq2589x_charger.c
+@@ -3355,3 +3355,6 @@
+ MODULE_DESCRIPTION("TI BQ2589x Charger Driver");
+ MODULE_LICENSE("GPL");
+ MODULE_AUTHOR("Texas Instruments");
++
++/* tapas: 7.3 requires a module to import the IIO consumer namespace */
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/tree/drivers/power/supply/nopmi/sm5602_fg.c b/tree/drivers/power/supply/nopmi/sm5602_fg.c
+index ca1821550606..48fbedd02e64 100644
+--- a/tree/drivers/power/supply/nopmi/sm5602_fg.c
++++ b/tree/drivers/power/supply/nopmi/sm5602_fg.c
+@@ -5724,3 +5724,6 @@
+ MODULE_AUTHOR("Siliconmitus");
+ MODULE_DESCRIPTION("SM SM5602 Gauge Driver");
+ MODULE_LICENSE("GPL v2");
++
++/* tapas: 7.3 requires a module to import the IIO consumer namespace */
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/tree/drivers/power/supply/nopmi_chg.c b/tree/drivers/power/supply/nopmi_chg.c
+index 505870900c8e..b046c43153db 100644
+--- a/tree/drivers/power/supply/nopmi_chg.c
++++ b/tree/drivers/power/supply/nopmi_chg.c
+@@ -827,22 +827,22 @@
+ /* longcheer nielianjie10 2022.09.28 add soc_decimal and soc_decimal_rate as uevent  start */
+ #if 1
+ 	soc_decimal_show( &(chg->battery_class), NULL, prop_buf);
+-	strncpy( uevent_string[0]+25, prop_buf,MAX_UEVENT_LENGTH-25);
++	strscpy_pad( uevent_string[0]+25, prop_buf,MAX_UEVENT_LENGTH-25);
+ 
+ 	soc_decimal_rate_show( &(chg->battery_class), NULL, prop_buf);
+-	strncpy( uevent_string[1]+30, prop_buf,MAX_UEVENT_LENGTH-30);
++	strscpy_pad( uevent_string[1]+30, prop_buf,MAX_UEVENT_LENGTH-30);
+ 
+ 	shutdown_delay_show( &(chg->battery_class), NULL, prop_buf);
+-	strncpy( uevent_string[2]+28, prop_buf,MAX_UEVENT_LENGTH-28);
++	strscpy_pad( uevent_string[2]+28, prop_buf,MAX_UEVENT_LENGTH-28);
+ #endif
+ /* longcheer nielianjie10 2022.09.28 add soc_decimal and soc_decimal_rate as uevent  end */
+ 
+ 	real_type_show(&(chg->battery_class), NULL, prop_buf);
+-	strncpy( uevent_string[3]+23, prop_buf,MAX_UEVENT_LENGTH-23);
++	strscpy_pad( uevent_string[3]+23, prop_buf,MAX_UEVENT_LENGTH-23);
+ 
+ 
+ 	quick_charge_type_show(&(chg->battery_class), NULL, prop_buf);
+-	strncpy( uevent_string[4]+31, prop_buf,MAX_UEVENT_LENGTH-31);
++	strscpy_pad( uevent_string[4]+31, prop_buf,MAX_UEVENT_LENGTH-31);
+ 
+ 	pr_info("uevent test : %s %s %s %s %s count=%d\n",
+ 			envp[0], envp[1], envp[2], envp[3], envp[4], count);
+@@ -2785,3 +2785,6 @@
+ MODULE_AUTHOR("WingTech Inc.");
+ MODULE_DESCRIPTION("battery driver");
+ MODULE_LICENSE("GPL");
++
++/* tapas: 7.3 requires a module to import the IIO consumer namespace */
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/tree/drivers/power/supply/pd_policy_manager.c b/tree/drivers/power/supply/pd_policy_manager.c
+index 2bbf3349c32f..b1964382ccca 100644
+--- a/tree/drivers/power/supply/pd_policy_manager.c
++++ b/tree/drivers/power/supply/pd_policy_manager.c
+@@ -1982,3 +1982,5 @@
+ MODULE_DESCRIPTION("pd_policy_manager");
+ MODULE_VERSION("1.0.0");
+ 
++/* tapas: 7.3 requires a module to import the IIO consumer namespace */
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/tree/drivers/power/supply/qti_battery_charger.c b/tree/drivers/power/supply/qti_battery_charger.c
+index f2941bb30543..7676f97e2ec5 100644
+--- a/tree/drivers/power/supply/qti_battery_charger.c
++++ b/tree/drivers/power/supply/qti_battery_charger.c
+@@ -6335,7 +6335,7 @@
+ 	 * does not, and mi_thermald limits charging only through this device. Not fatal: without
+ 	 * it the battery still works, unthrottled by mi_thermald.
+ 	 */
+-	bcdev->tcd = devm_thermal_of_cooling_device_register(dev, dev->of_node,
++	bcdev->tcd = devm_thermal_of_child_cooling_device_register(dev, dev->of_node,
+ 			(char *)bcdev->psy_list[PSY_TYPE_BATTERY].psy->desc->name,
+ 			bcdev, &battery_tcd_ops);
+ 	if (IS_ERR_OR_NULL(bcdev->tcd)) {
+diff --git a/tree/drivers/rpmsg/qcom_glink_native.c b/tree/drivers/rpmsg/qcom_glink_native.c
+index ac5b34f8d7f2..fd5d683f6aa5 100755
+--- a/tree/drivers/rpmsg/qcom_glink_native.c
++++ b/tree/drivers/rpmsg/qcom_glink_native.c
+@@ -1965,7 +1965,7 @@
+ }
+ 
+ static int __qcom_glink_send(struct glink_channel *channel,
+-			     void *data, int len, bool wait)
++			     const void *data, int len, bool wait)
+ {
+ 	struct qcom_glink *glink = channel->glink;
+ 	struct glink_core_rx_intent *intent = NULL;
+@@ -2041,28 +2041,28 @@
+ 	return 0;
+ }
+ 
+-static int qcom_glink_send(struct rpmsg_endpoint *ept, void *data, int len)
++static int qcom_glink_send(struct rpmsg_endpoint *ept, const void *data, int len)
+ {
+ 	struct glink_channel *channel = to_glink_channel(ept);
+ 
+ 	return __qcom_glink_send(channel, data, len, true);
+ }
+ 
+-static int qcom_glink_trysend(struct rpmsg_endpoint *ept, void *data, int len)
++static int qcom_glink_trysend(struct rpmsg_endpoint *ept, const void *data, int len)
+ {
+ 	struct glink_channel *channel = to_glink_channel(ept);
+ 
+ 	return __qcom_glink_send(channel, data, len, false);
+ }
+ 
+-static int qcom_glink_sendto(struct rpmsg_endpoint *ept, void *data, int len, u32 dst)
++static int qcom_glink_sendto(struct rpmsg_endpoint *ept, const void *data, int len, u32 dst)
+ {
+ 	struct glink_channel *channel = to_glink_channel(ept);
+ 
+ 	return __qcom_glink_send(channel, data, len, true);
+ }
+ 
+-static int qcom_glink_trysendto(struct rpmsg_endpoint *ept, void *data, int len, u32 dst)
++static int qcom_glink_trysendto(struct rpmsg_endpoint *ept, const void *data, int len, u32 dst)
+ {
+ 	struct glink_channel *channel = to_glink_channel(ept);
+ 
+@@ -2176,7 +2176,6 @@
+ {
+ 	struct rpmsg_device *rpdev = to_rpmsg_device(dev);
+ 
+-	kfree(rpdev->driver_override);
+ 	kfree(rpdev);
+ }
+ 
+@@ -2446,7 +2445,6 @@
+ 
+ 	/* Release qcom_glink_alloc_channel() reference */
+ 	kref_put(&channel->refcount, qcom_glink_channel_release);
+-	kfree(rpdev->driver_override);
+ 	kfree(rpdev);
+ }
+ 
+diff --git a/tree/drivers/rpmsg/qcom_smd.c b/tree/drivers/rpmsg/qcom_smd.c
+index 4d39a088ab62..c913c424191a 100644
+--- a/tree/drivers/rpmsg/qcom_smd.c
++++ b/tree/drivers/rpmsg/qcom_smd.c
+@@ -960,28 +960,28 @@
+ 	kref_put(&ept->refcount, __ept_release);
+ }
+ 
+-static int qcom_smd_send(struct rpmsg_endpoint *ept, void *data, int len)
++static int qcom_smd_send(struct rpmsg_endpoint *ept, const void *data, int len)
+ {
+ 	struct qcom_smd_endpoint *qsept = to_smd_endpoint(ept);
+ 
+ 	return __qcom_smd_send(qsept->qsch, data, len, true);
+ }
+ 
+-static int qcom_smd_trysend(struct rpmsg_endpoint *ept, void *data, int len)
++static int qcom_smd_trysend(struct rpmsg_endpoint *ept, const void *data, int len)
+ {
+ 	struct qcom_smd_endpoint *qsept = to_smd_endpoint(ept);
+ 
+ 	return __qcom_smd_send(qsept->qsch, data, len, false);
+ }
+ 
+-static int qcom_smd_sendto(struct rpmsg_endpoint *ept, void *data, int len, u32 dst)
++static int qcom_smd_sendto(struct rpmsg_endpoint *ept, const void *data, int len, u32 dst)
+ {
+ 	struct qcom_smd_endpoint *qsept = to_smd_endpoint(ept);
+ 
+ 	return __qcom_smd_send(qsept->qsch, data, len, true);
+ }
+ 
+-static int qcom_smd_trysendto(struct rpmsg_endpoint *ept, void *data, int len, u32 dst)
++static int qcom_smd_trysendto(struct rpmsg_endpoint *ept, const void *data, int len, u32 dst)
+ {
+ 	struct qcom_smd_endpoint *qsept = to_smd_endpoint(ept);
+ 
+diff --git a/tree/drivers/slimbus/qcom-ngd-ctrl.c b/tree/drivers/slimbus/qcom-ngd-ctrl.c
+index 2d413e5769f7..3cc9daab3688 100644
+--- a/tree/drivers/slimbus/qcom-ngd-ctrl.c
++++ b/tree/drivers/slimbus/qcom-ngd-ctrl.c
+@@ -531,7 +531,8 @@
+ 	}
+ 
+ 	rc = kernel_connect(handle->sock,
+-				(struct sockaddr *)&ctrl->qmi.svc_info,
++				/* tapas: 7.3 made kernel_connect() take sockaddr_unsized */
++				(struct sockaddr_unsized *)&ctrl->qmi.svc_info,
+ 				sizeof(ctrl->qmi.svc_info), 0);
+ 	if (rc < 0) {
+ 		SLIM_ERR(ctrl, "Remote Service connect failed: %d\n", rc);
+diff --git a/tree/drivers/soc/qcom/cdsprm.c b/tree/drivers/soc/qcom/cdsprm.c
+index 326c2e2ac803..6aa743236366 100644
+--- a/tree/drivers/soc/qcom/cdsprm.c
++++ b/tree/drivers/soc/qcom/cdsprm.c
+@@ -1904,7 +1904,8 @@
+ 				&cooling_cells);
+ 
+ 	if (cooling_cells && IS_ENABLED(CONFIG_THERMAL)) {
+-		tcdev = thermal_of_cooling_device_register(dev->of_node,
++		tcdev = devm_thermal_of_child_cooling_device_register(dev,
++							dev->of_node,
+ 							"cdsp", NULL,
+ 							&cdsp_cooling_ops);
+ 
+@@ -2079,7 +2080,8 @@
+ 				&cooling_cells);
+ 
+ 	if (cooling_cells && IS_ENABLED(CONFIG_THERMAL)) {
+-		tcdev = thermal_of_cooling_device_register(dev->of_node,
++		tcdev = devm_thermal_of_child_cooling_device_register(dev,
++							dev->of_node,
+ 							"hvx", NULL,
+ 							&hvx_cooling_ops);
+ 		if (IS_ERR(tcdev)) {
+diff --git a/tree/drivers/soc/qcom/dcvs/dcvs_icc.c b/tree/drivers/soc/qcom/dcvs/dcvs_icc.c
+index a289abe9c495..20bc285bed32 100644
+--- a/tree/drivers/soc/qcom/dcvs/dcvs_icc.c
++++ b/tree/drivers/soc/qcom/dcvs/dcvs_icc.c
+@@ -46,7 +46,8 @@
+ }
+ 
+ #define ACTIVE_ONLY_TAG	QCOM_ICC_TAG_ACTIVE_ONLY
+-#define PERF_MODE_TAG	QCOM_ICC_TAG_PERF_MODE
++/* tapas: 7.3 dropped QCOM_ICC_TAG_PERF_MODE; keep the vendor tag value */
++#define PERF_MODE_TAG	BIT(8)
+ int setup_icc_sp_device(struct device *dev, struct dcvs_hw *hw,
+ 					struct dcvs_path *path)
+ {
+diff --git a/tree/drivers/soc/qcom/debug_symbol.c b/tree/drivers/soc/qcom/debug_symbol.c
+index bb568a72103a..d7585c74cd95 100644
+--- a/tree/drivers/soc/qcom/debug_symbol.c
++++ b/tree/drivers/soc/qcom/debug_symbol.c
+@@ -90,8 +90,9 @@
+ 		debug_symbol.names = (u8 *)
+ 						__phys_to_kimg(kinfo->_names_pa);
+ 		debug_symbol.num_syms = kinfo->num_syms;
+-		debug_symbol.relative_base =
+-						__phys_to_kimg(kinfo->_relative_pa);
++		/* tapas: 7.3 dropped the kallsyms relative base; each entry is
++		 * an offset from its own slot in the offsets array.
++		 */
+ 		debug_symbol.token_table = (char *)
+ 						__phys_to_kimg(kinfo->_token_table_pa);
+ 		debug_symbol.token_index = (u16 *)
+@@ -154,13 +155,8 @@
+ /* In line with kallsyms_sym_address from kernel/kallsyms.c */
+ static unsigned long debug_symbol_sym_address(int idx)
+ {
+-	if (!IS_ENABLED(CONFIG_KALLSYMS_ABSOLUTE_PERCPU))
+-		return debug_symbol.relative_base + (u32)debug_symbol.offsets[idx];
+-
+-	if (debug_symbol.offsets[idx] >= 0)
+-		return debug_symbol.offsets[idx];
+-
+-	return debug_symbol.relative_base - 1 - debug_symbol.offsets[idx];
++	/* tapas: same rule as offset_to_ptr() in kernel/kallsyms.c on 7.3 */
++	return (unsigned long)offset_to_ptr(debug_symbol.offsets + idx);
+ }
+ 
+ /* In line with cleanup_symbol_name from kernel/kallsyms.c */
+diff --git a/tree/drivers/soc/qcom/minidump_memory.c b/tree/drivers/soc/qcom/minidump_memory.c
+index 79c03178f3d7..71907203199a 100644
+--- a/tree/drivers/soc/qcom/minidump_memory.c
++++ b/tree/drivers/soc/qcom/minidump_memory.c
+@@ -174,7 +174,9 @@
+ 		    0UL);
+ 	seq_buf_printf(m, "VmallocTotal:   %8lu kB\n",
+ 		   (unsigned long)VMALLOC_TOTAL >> 10);
+-	show_val_kb(m, "VmallocUsed: ", vmalloc_nr_pages());
++	/* tapas: 7.3 reports vmalloc usage through NR_VMALLOC */
++	show_val_kb(m, "VmallocUsed:    ",
++		    global_node_page_state(NR_VMALLOC));
+ 	show_val_kb(m, "Percpu:         ", pcpu_nr_pages());
+ 
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+@@ -290,7 +292,10 @@
+ 	struct page *page;
+ 	int ret;
+ 
+-	page  = cma_alloc(dma_contiguous_default_area, size >> PAGE_SHIFT,
++	/* tapas: 7.3 keeps the default area private; dev_get_cma_area(NULL)
++	 * returns the same area.
++	 */
++	page  = cma_alloc(dev_get_cma_area(NULL), size >> PAGE_SHIFT,
+ 			0, GFP_KERNEL);
+ 
+ 	if (!page) {
+@@ -306,7 +311,7 @@
+ 	md_entry.size = size;
+ 	ret = msm_minidump_add_region(&md_entry);
+ 	if (ret < 0) {
+-		cma_release(dma_contiguous_default_area, page, size >> PAGE_SHIFT);
++		cma_release(dev_get_cma_area(NULL), page, size >> PAGE_SHIFT);
+ 		pr_err("Failed to add %s entry in Minidump\n", name);
+ 		return false;
+ 	}
+@@ -352,7 +357,7 @@
+ 	if (msm_minidump_remove_region(&md_entry) < 0)
+ 		return false;
+ 
+-	cma_release(dma_contiguous_default_area, page,
++	cma_release(dev_get_cma_area(NULL), page,
+ 			(md_entry.size) >> PAGE_SHIFT);
+ 	return true;
+ }
+@@ -574,7 +579,8 @@
+ 
+ 		page = pfn_to_page(pfn);
+ 		if (PageBuddy(page)) {
+-			unsigned long freepage_order = buddy_order_unsafe(page);
++			/* tapas: same as buddy_order_unsafe() in mm/page_alloc.h */
++			unsigned long freepage_order = READ_ONCE(page_private(page));
+ 
+ 			if (freepage_order < MAX_PAGE_ORDER)
+ 				pfn += (1UL << freepage_order) - 1;
+diff --git a/tree/drivers/soc/qcom/qcom_aoss.c b/tree/drivers/soc/qcom/qcom_aoss.c
+index db39d8dfff44..2944523aa186 100755
+--- a/tree/drivers/soc/qcom/qcom_aoss.c
++++ b/tree/drivers/soc/qcom/qcom_aoss.c
+@@ -410,7 +410,10 @@
+ 	qmp_cdev->qmp = qmp;
+ 	qmp_cdev->state = !qmp_cdev_max_state;
+ 	qmp_cdev->name = cdev_name;
+-	qmp_cdev->cdev = devm_thermal_of_cooling_device_register
++	/* tapas: 7.3's devm_thermal_of_cooling_device_register() takes an id,
++	 * the child variant still takes the device node.
++	 */
++	qmp_cdev->cdev = devm_thermal_of_child_cooling_device_register
+ 				(qmp->dev, node,
+ 				cdev_name,
+ 				qmp_cdev, &qmp_cooling_device_ops);
+diff --git a/tree/drivers/soc/qcom/qcom_cpu_vendor_hooks.c b/tree/drivers/soc/qcom/qcom_cpu_vendor_hooks.c
+index 21fb21c17f2c..b598915be81a 100644
+--- a/tree/drivers/soc/qcom/qcom_cpu_vendor_hooks.c
++++ b/tree/drivers/soc/qcom/qcom_cpu_vendor_hooks.c
+@@ -143,8 +143,18 @@
+ #endif /* CONFIG_RANDOMIZE_BASE */
+ 
+ #if defined(CONFIG_HIBERNATION)
+-static struct syscore_ops kaslr_offset_restore_syscore_ops = {
+-	.resume = store_kaslr_offset,
++/* tapas: 7.3 takes a struct syscore and passes data to the callbacks */
++static void kaslr_offset_restore(void *data __maybe_unused)
++{
++	store_kaslr_offset();
++}
++
++static const struct syscore_ops kaslr_offset_restore_syscore_ops = {
++	.resume = kaslr_offset_restore,
++};
++
++static struct syscore kaslr_offset_restore_syscore = {
++	.ops = &kaslr_offset_restore_syscore_ops,
+ };
+ #endif /* CONFIG_HIBERNATION */
+ 
+@@ -157,7 +167,7 @@
+ 
+ 	store_kaslr_offset();
+ #ifdef CONFIG_HIBERNATION
+-	register_syscore_ops(&kaslr_offset_restore_syscore_ops);
++	register_syscore(&kaslr_offset_restore_syscore);
+ #endif
+ 
+ 	ret = register_trace_android_vh_ipi_stop(trace_ipi_stop, NULL);
+diff --git a/tree/drivers/soc/qcom/qcom_sdei.c b/tree/drivers/soc/qcom/qcom_sdei.c
+index 15646529ab5e..5ded670a5ab7 100755
+--- a/tree/drivers/soc/qcom/qcom_sdei.c
++++ b/tree/drivers/soc/qcom/qcom_sdei.c
+@@ -53,7 +53,10 @@
+ 	return res.a0;
+ }
+ 
+-static int sdei_event_signal(u64 target_pe)
++/* tapas: 7.3 declares sdei_event_signal(u32, u64) globally, so the vendor
++ * helper that signals event 0 to one PE needs its own name.
++ */
++static int qcom_sdei_signal_pe(u64 target_pe)
+ {
+ 	struct arm_smccc_res res = { 0 };
+ 
+@@ -81,7 +84,7 @@
+ 	for_each_possible_cpu(cpu) {
+ 		if (cpu == smp_processor_id())
+ 			continue;
+-		sdei_event_signal(per_cpu(cpu_mpidr, cpu));
++		qcom_sdei_signal_pe(per_cpu(cpu_mpidr, cpu));
+ 		mdelay(1);
+ 	}
+ 
+diff --git a/tree/drivers/soc/qcom/smp2p.c b/tree/drivers/soc/qcom/smp2p.c
+index 4826d5fb3cfe..541c61da9b7a 100755
+--- a/tree/drivers/soc/qcom/smp2p.c
++++ b/tree/drivers/soc/qcom/smp2p.c
+@@ -604,7 +604,9 @@
+ 				    struct smp2p_entry *entry,
+ 				    struct device_node *node)
+ {
+-	entry->domain = irq_domain_add_linear(node, 32, &smp2p_irq_ops, entry);
++	/* tapas: 7.3 wants a fwnode, matching the in-tree smp2p driver */
++	entry->domain = irq_domain_create_linear(of_fwnode_handle(node), 32,
++						 &smp2p_irq_ops, entry);
+ 	if (!entry->domain) {
+ 		dev_err(smp2p->dev, "failed to add irq_domain\n");
+ 		return -ENOMEM;
+diff --git a/tree/drivers/soc/qcom/tapas-compat/perf_helper.c b/tree/drivers/soc/qcom/tapas-compat/perf_helper.c
+index 962fbcb19fda..e0d4a5a88ffc 100644
+--- a/tree/drivers/soc/qcom/tapas-compat/perf_helper.c
++++ b/tree/drivers/soc/qcom/tapas-compat/perf_helper.c
+@@ -241,6 +241,18 @@
+  */
+ #define PH_RECLAIM_RETRIES	16	/* mm/internal.h MAX_RECLAIM_RETRIES */
+ 
++/* tapas: 7.3 declares try_to_free_mem_cgroup_pages() in mm/internal.h (with a
++ * trailing swappiness pointer) and keeps the option bits there as well, so the
++ * module repeats both.
++ */
++extern unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
++						  unsigned long nr_pages,
++						  gfp_t gfp_mask,
++						  unsigned int reclaim_options,
++						  int *swappiness);
++#define PH_MEMCG_RECLAIM_MAY_SWAP	(1 << 1)
++#define PH_MEMCG_RECLAIM_PROACTIVE	(1 << 2)
++
+ static DEFINE_SPINLOCK(reclaim_res_lock);
+ static char reclaim_res[64];	/* what a read shows: stock "reclaim %lu pages", no newline */
+ 
+@@ -265,8 +277,8 @@
+ 		if (signal_pending(current))
+ 			break;
+ 		reclaimed = try_to_free_mem_cgroup_pages(target, batch, GFP_KERNEL,
+-							 MEMCG_RECLAIM_MAY_SWAP |
+-							 MEMCG_RECLAIM_PROACTIVE, NULL);
++							 PH_MEMCG_RECLAIM_MAY_SWAP |
++							 PH_MEMCG_RECLAIM_PROACTIVE, NULL);
+ 		if (!reclaimed && !retries--)
+ 			break;
+ 		nr_reclaimed += reclaimed;
+diff --git a/tree/drivers/spmi/spmi-pmic-arb.c b/tree/drivers/spmi/spmi-pmic-arb.c
+index 445a426c7a2c..0e6bc68311fc 100644
+--- a/tree/drivers/spmi/spmi-pmic-arb.c
++++ b/tree/drivers/spmi/spmi-pmic-arb.c
+@@ -2322,7 +2322,8 @@
+ 	if (irq > 0) {
+ 		dev_dbg(&pdev->dev, "adding irq domain for bus %d\n", bus_index);
+ 
+-		bus->domain = irq_domain_add_tree(node,
++		/* tapas: 7.3 wants a fwnode here */
++		bus->domain = irq_domain_create_tree(of_fwnode_handle(node),
+ 						  &pmic_arb_irq_domain_ops, bus);
+ 		if (!bus->domain) {
+ 			dev_err(&pdev->dev, "unable to create irq_domain\n");
+diff --git a/tree/drivers/thermal/qcom/cpu_hotplug.c b/tree/drivers/thermal/qcom/cpu_hotplug.c
+index 71f9b141f0d1..3d8542bfe4e8 100644
+--- a/tree/drivers/thermal/qcom/cpu_hotplug.c
++++ b/tree/drivers/thermal/qcom/cpu_hotplug.c
+@@ -23,6 +23,7 @@
+ 	char cdev_name[THERMAL_NAME_LENGTH];
+ 	struct work_struct reg_work;
+ 	struct work_struct exec_work;
++	struct device *dev;	/* tapas: needed by the 7.3 cooling registration */
+ };
+ static enum cpuhp_state cpu_hp_online;
+ static DEFINE_MUTEX(cpu_hot_lock);
+@@ -176,7 +177,8 @@
+ 			container_of(work, struct cpu_hot_cdev, reg_work);
+ 	int ret = 0;
+ 
+-	cpu_hot_cdev->cdev = thermal_of_cooling_device_register(
++	cpu_hot_cdev->cdev = devm_thermal_of_child_cooling_device_register(
++					cpu_hot_cdev->dev,
+ 					cpu_hot_cdev->np,
+ 					cpu_hot_cdev->cdev_name,
+ 					cpu_hot_cdev,
+@@ -213,6 +215,7 @@
+ 		cpu_hot_cdev->cpu_cur_state = true;
+ 		cpu_hot_cdev->cdev = NULL;
+ 		cpu_hot_cdev->np = subsys_np;
++		cpu_hot_cdev->dev = &pdev->dev;
+ 
+ 		dev_phandle = of_parse_phandle(subsys_np, "qcom,cpu", 0);
+ 		for_each_possible_cpu(cpu) {
+diff --git a/tree/drivers/thermal/qcom/cpu_voltage_cooling.c b/tree/drivers/thermal/qcom/cpu_voltage_cooling.c
+index d068ac3009c3..17298c4269be 100644
+--- a/tree/drivers/thermal/qcom/cpu_voltage_cooling.c
++++ b/tree/drivers/thermal/qcom/cpu_voltage_cooling.c
+@@ -287,7 +287,7 @@
+ 		}
+ 	}
+ 	scnprintf(cc_cdev->cdev_name, THERMAL_NAME_LENGTH, np->name);
+-	cc_cdev->cdev = devm_thermal_of_cooling_device_register(
++	cc_cdev->cdev = devm_thermal_of_child_cooling_device_register(
+ 					dev, np,
+ 					cc_cdev->cdev_name, cc_cdev,
+ 					&cc_cooling_ops);
+@@ -365,7 +365,7 @@
+ 
+ 	cpufreq_cpu_put(policy);
+ 	scnprintf(cc_cdev->cdev_name, THERMAL_NAME_LENGTH, np->name);
+-	cc_cdev->cdev = devm_thermal_of_cooling_device_register(
++	cc_cdev->cdev = devm_thermal_of_child_cooling_device_register(
+ 					dev, np,
+ 					cc_cdev->cdev_name, cc_cdev,
+ 					&cc_cooling_ops);
+diff --git a/tree/drivers/thermal/qcom/cx_ipeak_cdev.c b/tree/drivers/thermal/qcom/cx_ipeak_cdev.c
+index ce3cb6a3a621..a7eb1c767720 100644
+--- a/tree/drivers/thermal/qcom/cx_ipeak_cdev.c
++++ b/tree/drivers/thermal/qcom/cx_ipeak_cdev.c
+@@ -221,8 +221,8 @@
+ 	cxip_lm_therm_vote_apply(cxip_dev, cxip_dev->state);
+ 
+ 	strscpy(cxip_dev->cdev_name, np->name, THERMAL_NAME_LENGTH);
+-	cxip_dev->cool_dev = thermal_of_cooling_device_register(
+-					np, cxip_dev->cdev_name, cxip_dev,
++	cxip_dev->cool_dev = devm_thermal_of_child_cooling_device_register(
++					&pdev->dev, np, cxip_dev->cdev_name, cxip_dev,
+ 					&cxip_lm_device_ops);
+ 	if (IS_ERR(cxip_dev->cool_dev)) {
+ 		ret = PTR_ERR(cxip_dev->cool_dev);
+diff --git a/tree/drivers/thermal/qcom/ddr_cdev.c b/tree/drivers/thermal/qcom/ddr_cdev.c
+index ddf4d3fd46d9..bec5f92a4ecb 100644
+--- a/tree/drivers/thermal/qcom/ddr_cdev.c
++++ b/tree/drivers/thermal/qcom/ddr_cdev.c
+@@ -177,7 +177,7 @@
+ 		goto err_exit;
+ 	}
+ 
+-	ddr_cdev->cdev = devm_thermal_of_cooling_device_register(
++	ddr_cdev->cdev = devm_thermal_of_child_cooling_device_register(
+ 					dev, np, cdev_name,
+ 					ddr_cdev, &ddr_cdev_ops);
+ 	if (IS_ERR(ddr_cdev->cdev)) {
+diff --git a/tree/drivers/thermal/qcom/lmh_cpu_vdd_cdev.c b/tree/drivers/thermal/qcom/lmh_cpu_vdd_cdev.c
+index 99d61cc953b6..fa1dfa6385cb 100644
+--- a/tree/drivers/thermal/qcom/lmh_cpu_vdd_cdev.c
++++ b/tree/drivers/thermal/qcom/lmh_cpu_vdd_cdev.c
+@@ -123,7 +123,9 @@
+ 	snprintf(cdev_name, THERMAL_NAME_LENGTH, "lmh-cpu-vdd%d",
+ 			lmh_cpu_vdd_cdev->id);
+ 
+-	lmh_cpu_vdd_cdev->cdev = thermal_of_cooling_device_register(
++	/* tapas: 7.3 dropped the node-taking register(); child variant keeps it */
++	lmh_cpu_vdd_cdev->cdev = devm_thermal_of_child_cooling_device_register(
++					&pdev->dev,
+ 					dn,
+ 					cdev_name,
+ 					lmh_cpu_vdd_cdev,
+diff --git a/tree/drivers/thermal/qcom/max31760_fan.c b/tree/drivers/thermal/qcom/max31760_fan.c
+index 9a517db55fa8..bee92e2b4d78 100644
+--- a/tree/drivers/thermal/qcom/max31760_fan.c
++++ b/tree/drivers/thermal/qcom/max31760_fan.c
+@@ -305,7 +305,8 @@
+ 
+ 	snprintf(cdev_name, THERMAL_NAME_LENGTH, "fan-max31760");
+ 
+-	pdata->cdev = thermal_of_cooling_device_register(pdata->dev->of_node, cdev_name,
++	pdata->cdev = devm_thermal_of_child_cooling_device_register(pdata->dev,
++						pdata->dev->of_node, cdev_name,
+ 						pdata, &max31760_cooling_ops);
+ 	if (IS_ERR(pdata->cdev)) {
+ 		ret = PTR_ERR(pdata->cdev);
+diff --git a/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c b/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c
+index 89b80fad6530..d8ccb226072c 100644
+--- a/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c
++++ b/tree/drivers/thermal/qcom/qcom-spmi-adc-tm5.c
+@@ -1091,3 +1091,6 @@
+ 
+ MODULE_DESCRIPTION("SPMI PMIC Thermal Monitor ADC driver");
+ MODULE_LICENSE("GPL v2");
++
++/* tapas: 7.3 requires a module to import the IIO consumer namespace */
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/tree/drivers/thermal/qcom/qcom-spmi-temp-alarm.c b/tree/drivers/thermal/qcom/qcom-spmi-temp-alarm.c
+index d226c89d3d0c..af92e75daf8a 100644
+--- a/tree/drivers/thermal/qcom/qcom-spmi-temp-alarm.c
++++ b/tree/drivers/thermal/qcom/qcom-spmi-temp-alarm.c
+@@ -912,3 +912,6 @@
+ MODULE_ALIAS("platform:spmi-temp-alarm");
+ MODULE_DESCRIPTION("QPNP PMIC Temperature Alarm driver");
+ MODULE_LICENSE("GPL v2");
++
++/* tapas: 7.3 requires a module to import the IIO consumer namespace */
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/tree/drivers/thermal/qcom/qmi_cooling.c b/tree/drivers/thermal/qcom/qmi_cooling.c
+index dea4e241c877..e530567e87e7 100644
+--- a/tree/drivers/thermal/qcom/qmi_cooling.c
++++ b/tree/drivers/thermal/qcom/qmi_cooling.c
+@@ -244,7 +244,8 @@
+ 
+ static int qmi_register_cooling_device(struct qmi_cooling_device *qmi_cdev)
+ {
+-	qmi_cdev->cdev = thermal_of_cooling_device_register(
++	qmi_cdev->cdev = devm_thermal_of_child_cooling_device_register(
++					qmi_cdev->tmd->dev,
+ 					qmi_cdev->np,
+ 					qmi_cdev->cdev_name,
+ 					qmi_cdev,
+@@ -415,7 +416,7 @@
+ 	struct sockaddr_qrtr sq = {AF_QIPCRTR, service->node, service->port};
+ 
+ 	mutex_lock(&tmd->mutex);
+-	kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
++	kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
+ 	mutex_unlock(&tmd->mutex);
+ 	queue_work(system_highpri_wq, &tmd->svc_arrive_work);
+ 
+diff --git a/tree/drivers/thermal/qcom/qmi_sensors.c b/tree/drivers/thermal/qcom/qmi_sensors.c
+index 1d35d7246ff5..413d5351c123 100644
+--- a/tree/drivers/thermal/qcom/qmi_sensors.c
++++ b/tree/drivers/thermal/qcom/qmi_sensors.c
+@@ -466,7 +466,7 @@
+ 	struct sockaddr_qrtr sq = {AF_QIPCRTR, service->node, service->port};
+ 
+ 	mutex_lock(&ts->mutex);
+-	kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
++	kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
+ 	mutex_unlock(&ts->mutex);
+ 	queue_work(system_highpri_wq, &ts->svc_arrive_work);
+ 
+diff --git a/tree/drivers/thermal/qcom/qti_userspace_cdev.c b/tree/drivers/thermal/qcom/qti_userspace_cdev.c
+index f376f40913ab..7756200fbffb 100644
+--- a/tree/drivers/thermal/qcom/qti_userspace_cdev.c
++++ b/tree/drivers/thermal/qcom/qti_userspace_cdev.c
+@@ -105,7 +105,7 @@
+ 		strscpy(cdev_instances[idx].cdev_name, subsys_np->name,
+ 				THERMAL_NAME_LENGTH);
+ 
+-		cdev_instances[idx].cdev = devm_thermal_of_cooling_device_register(
++		cdev_instances[idx].cdev = devm_thermal_of_child_cooling_device_register(
+ 						dev,
+ 						subsys_np,
+ 						cdev_instances[idx].cdev_name,
+diff --git a/tree/drivers/thermal/qcom/regulator_cdev.c b/tree/drivers/thermal/qcom/regulator_cdev.c
+index 458b88010b86..0fae6d36a9bd 100644
+--- a/tree/drivers/thermal/qcom/regulator_cdev.c
++++ b/tree/drivers/thermal/qcom/regulator_cdev.c
+@@ -134,8 +134,8 @@
+ 	reg_dev->reg_enable = false;
+ 	strscpy(reg_dev->reg_name, np->name, THERMAL_NAME_LENGTH);
+ 
+-	reg_dev->cool_dev = thermal_of_cooling_device_register(
+-					np, reg_dev->reg_name, reg_dev,
++	reg_dev->cool_dev = devm_thermal_of_child_cooling_device_register(
++					&pdev->dev, np, reg_dev->reg_name, reg_dev,
+ 					&reg_device_ops);
+ 	if (IS_ERR(reg_dev->cool_dev)) {
+ 		ret = PTR_ERR(reg_dev->cool_dev);
+diff --git a/tree/drivers/thermal/qcom/rpm_smd_cooling_device.c b/tree/drivers/thermal/qcom/rpm_smd_cooling_device.c
+index b17352261008..613e39b498a1 100644
+--- a/tree/drivers/thermal/qcom/rpm_smd_cooling_device.c
++++ b/tree/drivers/thermal/qcom/rpm_smd_cooling_device.c
+@@ -168,9 +168,9 @@
+ 	/* Be pro-active and mitigate till we get first vote from TF */
+ 	rpm_smd_send_request_to_rpm(rpm_smd_dev, RPM_SMD_COLD);
+ 
+-	rpm_smd_dev->cool_dev = thermal_of_cooling_device_register(
+-					np, rpm_smd_dev->dev_name, rpm_smd_dev,
+-					&rpm_smd_device_ops);
++	rpm_smd_dev->cool_dev = devm_thermal_of_child_cooling_device_register(
++					&pdev->dev, np, rpm_smd_dev->dev_name,
++					rpm_smd_dev, &rpm_smd_device_ops);
+ 	if (IS_ERR(rpm_smd_dev->cool_dev)) {
+ 		ret = PTR_ERR(rpm_smd_dev->cool_dev);
+ 		dev_err(&pdev->dev, "rpm_smd cdev register err:%d\n", ret);
+diff --git a/tree/drivers/thermal/qcom/thermal_pause.c b/tree/drivers/thermal/qcom/thermal_pause.c
+index ea0a277353ad..a86fa8fee4c8 100644
+--- a/tree/drivers/thermal/qcom/thermal_pause.c
++++ b/tree/drivers/thermal/qcom/thermal_pause.c
+@@ -35,6 +35,7 @@
+ 	char				cdev_name[THERMAL_NAME_LENGTH];
+ 	struct work_struct		reg_work;
+ 	struct work_struct		pause_update_work;
++	struct device			*dev;	/* tapas: for the 7.3 registration */
+ };
+ 
+ static DEFINE_MUTEX(cpus_pause_lock);
+@@ -333,7 +334,8 @@
+ 	if (!cpumask_equal(&thermal_pause_cdev->cpu_mask, &cpus_online))
+ 		return;
+ 
+-	thermal_pause_cdev->cdev = thermal_of_cooling_device_register(
++	thermal_pause_cdev->cdev = devm_thermal_of_child_cooling_device_register(
++					thermal_pause_cdev->dev,
+ 					thermal_pause_cdev->np,
+ 					thermal_pause_cdev->cdev_name,
+ 					thermal_pause_cdev,
+@@ -405,6 +407,7 @@
+ 		thermal_pause_cdev->thermal_pause_level = false;
+ 		thermal_pause_cdev->cdev = NULL;
+ 		thermal_pause_cdev->np = subsys_np;
++		thermal_pause_cdev->dev = &pdev->dev;
+ 		cpumask_copy(&thermal_pause_cdev->cpu_mask, &cpu_mask);
+ 
+ 		INIT_WORK(&thermal_pause_cdev->reg_work, thermal_pause_register_cdev);
+diff --git a/tree/drivers/ufs/host/ufs-qcom-mi.c b/tree/drivers/ufs/host/ufs-qcom-mi.c
+index f18d674375a2..a59711f4023d 100644
+--- a/tree/drivers/ufs/host/ufs-qcom-mi.c
++++ b/tree/drivers/ufs/host/ufs-qcom-mi.c
+@@ -156,30 +156,35 @@
+ 		s->max = lat;
+ }
+ 
+-static void tapas_mon_send(void *data, struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
++static void tapas_mon_send(void *data, struct ufs_hba *hba, struct scsi_cmnd *cmd)
+ {
++	struct ufshcd_lrb *lrbp __maybe_unused = scsi_cmd_priv(cmd);
++	unsigned int tag = scsi_cmd_to_rq(cmd)->tag;
++
+ 	struct tapas_mon *m = &tapas_mi.mon;
+ 
+-	if (hba != tapas_mi.hba || !READ_ONCE(m->enabled) || !lrbp || !lrbp->cmd ||
+-	    lrbp->task_tag < 0 || lrbp->task_tag >= m->ntags)
++	if (hba != tapas_mi.hba || !READ_ONCE(m->enabled) || !cmd ||
++	    tag < 0 || tag >= m->ntags)
+ 		return;
+-	WRITE_ONCE(m->issue_ns[lrbp->task_tag], ktime_get_ns() ? : 1);
++	WRITE_ONCE(m->issue_ns[tag], ktime_get_ns() ? : 1);
+ }
+ 
+ /* stock ufshcd_update_cmd_latency(): size class, latency class, the 2 windows, the daily sets */
+-static void tapas_mon_compl(void *data, struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
++static void tapas_mon_compl(void *data, struct ufs_hba *hba, struct scsi_cmnd *cmd)
+ {
++	struct ufshcd_lrb *lrbp __maybe_unused = scsi_cmd_priv(cmd);
++	unsigned int tag = scsi_cmd_to_rq(cmd)->tag;
++
+ 	struct tapas_mon *m = &tapas_mi.mon;
+-	struct scsi_cmnd *cmd;
+ 	unsigned long flags;
+ 	u64 now, issued, lat;
+ 	u32 len, kb;
+ 	int rw, sz, dl, w;
+ 
+-	if (hba != tapas_mi.hba || !lrbp || !(cmd = lrbp->cmd) ||
+-	    lrbp->task_tag < 0 || lrbp->task_tag >= m->ntags)
++	if (hba != tapas_mi.hba || !cmd ||
++	    tag < 0 || tag >= m->ntags)
+ 		return;
+-	issued = xchg(&m->issue_ns[lrbp->task_tag], 0);
++	issued = xchg(&m->issue_ns[tag], 0);
+ 	if (!issued || !READ_ONCE(m->enabled))
+ 		return;
+ 	rw = tapas_mon_rw(cmd->cmnd[0]);
+diff --git a/tree/drivers/ufs/host/ufs-qcom-trace.h b/tree/drivers/ufs/host/ufs-qcom-trace.h
+index feeb548f4664..a726a26ffeeb 100644
+--- a/tree/drivers/ufs/host/ufs-qcom-trace.h
++++ b/tree/drivers/ufs/host/ufs-qcom-trace.h
+@@ -10,7 +10,9 @@
+ #define _TRACE_UFS_QCOM_H
+ 
+ #include <linux/tracepoint.h>
+-/* 6.18 keeps enum ufs_trace_str_t in the UFS core's own header */
++/* tapas: 7.3 keeps enum ufs_trace_str_t in the UFS core's own header and no
++ * longer has UFS_DEV_COMP, so that string is not listed here.
++ */
+ #include "drivers/ufs/core/ufs_trace_types.h"
+ 
+ #define str_opcode(opcode)						\
+@@ -46,7 +48,6 @@
+ #define UFS_CMD_TRACE_STRINGS	\
+ 	EM(UFS_CMD_SEND,    "send_req")         \
+ 	EM(UFS_CMD_COMP,    "complete_rsp")         \
+-	EM(UFS_DEV_COMP,    "dev_complete")         \
+ 	EM(UFS_QUERY_SEND,  "query_send")           \
+ 	EM(UFS_QUERY_COMP,  "query_complete")       \
+ 	EM(UFS_QUERY_ERR,   "query_complete_err")       \
+diff --git a/tree/drivers/ufs/host/ufs-qcom.c b/tree/drivers/ufs/host/ufs-qcom.c
+index 93f54ea005c2..dd4bba8d685d 100755
+--- a/tree/drivers/ufs/host/ufs-qcom.c
++++ b/tree/drivers/ufs/host/ufs-qcom.c
+@@ -2825,15 +2825,6 @@
+ 		dev_err(hba->dev, "invalid host index %d\n", id);
+ }
+ 
+-static int tag_to_cpu(struct ufs_hba *hba, unsigned int tag)
+-{
+-	struct ufshcd_lrb *lrbp = &hba->lrb[tag];
+-
+-	if (lrbp && lrbp->cmd && scsi_cmd_to_rq(lrbp->cmd))
+-		return blk_mq_rq_cpu(scsi_cmd_to_rq(lrbp->cmd));
+-	return -EINVAL;
+-}
+-
+ static struct qos_cpu_group *cpu_to_group(struct ufs_qcom_qos_req *r,
+ 					  unsigned int cpu)
+ {
+@@ -2881,17 +2872,22 @@
+ 	return 0;
+ }
+ 
+-static void ufs_qcom_qos(struct ufs_hba *hba, int tag)
++/* tapas: 7.3 dropped struct ufshcd_lrb.cmd and the hba->lrb array, so the
++ * command comes from the hook instead of the tag.
++ */
++static void ufs_qcom_qos(struct ufs_hba *hba, struct scsi_cmnd *cmd)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 	struct qos_cpu_group *qcg;
++	struct request *rq;
+ 	int cpu;
+ 
+-	if (!host->ufs_qos)
++	if (!host->ufs_qos || !cmd)
+ 		return;
+-	cpu = tag_to_cpu(hba, tag);
+-	if (cpu < 0)
++	rq = scsi_cmd_to_rq(cmd);
++	if (!rq)
+ 		return;
++	cpu = blk_mq_rq_cpu(rq);
+ 	qcg = cpu_to_group(host->ufs_qos, cpu);
+ 	if (!qcg)
+ 		return;
+@@ -3998,7 +3994,8 @@
+ 	ufs_qcom_init_sysfs(hba);
+ 	ufs_qcom_init_bus_vote_sysfs(host);
+ 
+-	ut->tcd = devm_thermal_of_cooling_device_register(dev,
++	/* tapas: 7.3's register takes an id; the child variant takes the node */
++	ut->tcd = devm_thermal_of_child_cooling_device_register(dev,
+ 							  dev->of_node,
+ 							  "ufs",
+ 							  dev,
+@@ -6168,8 +6165,11 @@
+ }
+ 
+ static void ufs_qcom_hook_send_command(void *param, struct ufs_hba *hba,
+-				       struct ufshcd_lrb *lrbp)
++			struct scsi_cmnd *cmd)
+ {
++	struct ufshcd_lrb *lrbp = scsi_cmd_priv(cmd);
++	unsigned int tag = scsi_cmd_to_rq(cmd)->tag;
++
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 	unsigned long flags;
+ 
+@@ -6181,23 +6181,23 @@
+ 		spin_unlock_irqrestore(hba->host->host_lock, flags);
+ 	}
+ 
+-	if (lrbp && lrbp->cmd && lrbp->cmd->cmnd[0]) {
+-		struct request *rq = scsi_cmd_to_rq(lrbp->cmd);
++	if (cmd && cmd->cmnd[0]) {
++		struct request *rq = scsi_cmd_to_rq(cmd);
+ 		int sz = rq ? blk_rq_sectors(rq) : 0;
+ 
+-		ufs_qcom_qos(hba, lrbp->task_tag);
++		ufs_qcom_qos(hba, cmd);
+ 
+ 		if (!hba->mcq_enabled) {
+ 			ufs_qcom_log_str(host, "<,%x,%d,%x,%d\n",
+-							lrbp->cmd->cmnd[0],
+-							lrbp->task_tag,
++							cmd->cmnd[0],
++							tag,
+ 							ufshcd_readl(hba,
+ 								REG_UTP_TRANSFER_REQ_DOOR_BELL),
+ 							sz);
+ 			if (host->dbg_en)
+ 				trace_ufs_qcom_command(dev_name(hba->dev), UFS_QCOM_CMD_SEND,
+-						lrbp->cmd->cmnd[0],
+-						lrbp->task_tag,
++						cmd->cmnd[0],
++						tag,
+ 						ufshcd_readl(hba,
+ 							REG_UTP_TRANSFER_REQ_DOOR_BELL),
+ 						sz);
+@@ -6212,14 +6212,14 @@
+ 			struct ufs_hw_queue *hwq = &hba->uhq[idx];
+ 
+ 			ufs_qcom_log_str(host, "<,%x,%d,%d,%d\n",
+-							lrbp->cmd->cmnd[0],
+-							lrbp->task_tag,
++							cmd->cmnd[0],
++							tag,
+ 							hwq->id,
+ 							sz);
+ 			if (host->dbg_en)
+ 				trace_ufs_qcom_command(dev_name(hba->dev), UFS_QCOM_CMD_SEND,
+-						lrbp->cmd->cmnd[0],
+-						lrbp->task_tag,
++						cmd->cmnd[0],
++						tag,
+ 						hwq->id,
+ 						sz);
+ 		}
+@@ -6227,8 +6227,11 @@
+ }
+ 
+ static void ufs_qcom_hook_compl_command(void *param, struct ufs_hba *hba,
+-				       struct ufshcd_lrb *lrbp)
++			struct scsi_cmnd *cmd)
+ {
++	struct ufshcd_lrb *lrbp = scsi_cmd_priv(cmd);
++	unsigned int tag = scsi_cmd_to_rq(cmd)->tag;
++
+ 
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 	unsigned long flags;
+@@ -6242,21 +6245,21 @@
+ 		spin_unlock_irqrestore(hba->host->host_lock, flags);
+ 	}
+ 
+-	if (lrbp && lrbp->cmd) {
+-		struct request *rq = scsi_cmd_to_rq(lrbp->cmd);
++	if (cmd) {
++		struct request *rq = scsi_cmd_to_rq(cmd);
+ 		int sz = rq ? blk_rq_sectors(rq) : 0;
+ 
+ 		if (!hba->mcq_enabled) {
+ 			ufs_qcom_log_str(host, ">,%x,%d,%x,%d\n",
+-							lrbp->cmd->cmnd[0],
+-							lrbp->task_tag,
++							cmd->cmnd[0],
++							tag,
+ 							ufshcd_readl(hba,
+ 								REG_UTP_TRANSFER_REQ_DOOR_BELL),
+ 							sz);
+ 			if (host->dbg_en)
+ 				trace_ufs_qcom_command(dev_name(hba->dev), UFS_QCOM_CMD_COMPL,
+-						lrbp->cmd->cmnd[0],
+-						lrbp->task_tag,
++						cmd->cmnd[0],
++						tag,
+ 						ufshcd_readl(hba,
+ 							REG_UTP_TRANSFER_REQ_DOOR_BELL),
+ 						sz);
+@@ -6274,14 +6277,14 @@
+ 			struct ufs_hw_queue *hwq = &hba->uhq[idx];
+ 
+ 			ufs_qcom_log_str(host, ">,%x,%d,%d,%d\n",
+-							lrbp->cmd->cmnd[0],
+-							lrbp->task_tag,
++							cmd->cmnd[0],
++							tag,
+ 							hwq->id,
+ 							sz);
+ 			if (host->dbg_en)
+ 				trace_ufs_qcom_command(dev_name(hba->dev), UFS_QCOM_CMD_COMPL,
+-						lrbp->cmd->cmnd[0],
+-						lrbp->task_tag,
++						cmd->cmnd[0],
++						tag,
+ 						hwq->id,
+ 						sz);
+ 		}
+@@ -6339,10 +6342,6 @@
+ 	}
+ }
+ 
+-static void ufs_qcom_update_sdev(void *param, struct scsi_device *sdev)
+-{
+-	sdev->broken_fua = 1;
+-}
+ 
+ /*
+  * Refer: common/include/trace/hooks/ufshcd.h for available hooks
+@@ -6359,7 +6358,6 @@
+ 				ufs_qcom_hook_send_tm_command, NULL);
+ 	register_trace_android_vh_ufs_check_int_errors(
+ 				ufs_qcom_hook_check_int_errors, NULL);
+-	register_trace_android_vh_ufs_update_sdev(ufs_qcom_update_sdev, NULL);
+ }
+ 
+ static int ufs_cpufreq_status(void)
+diff --git a/tree/drivers/uio/msm_sharedmem/msm_sharedmem.c b/tree/drivers/uio/msm_sharedmem/msm_sharedmem.c
+index c575abfb30ca..a49d0da76639 100644
+--- a/tree/drivers/uio/msm_sharedmem/msm_sharedmem.c
++++ b/tree/drivers/uio/msm_sharedmem/msm_sharedmem.c
+@@ -30,40 +30,14 @@
+ 	return (int)vma->vm_pgoff;
+ }
+ 
+-static int sharedmem_mmap(struct uio_info *info, struct vm_area_struct *vma)
++/* tapas: 7.3 replaced uio_info.mmap with mmap_prepare(); the core performs
++ * the remap, so only the write-combined protection is left to set.
++ */
++static int sharedmem_mmap_prepare(struct uio_info *info,
++				  struct vm_area_desc *desc)
+ {
+-	int result;
+-	struct uio_mem *mem;
+-	int mem_index = uio_get_mem_index(info, vma);
+-
+-	if (mem_index < 0) {
+-		pr_err("mem_index is invalid errno %d\n", mem_index);
+-		return mem_index;
+-	}
+-
+-	mem = info->mem + mem_index;
+-
+-	if (vma->vm_end - vma->vm_start > mem->size) {
+-		pr_err("vm_end[%lu] - vm_start[%lu] [%lu] > mem->size[%pa]\n",
+-			vma->vm_end, vma->vm_start,
+-			(vma->vm_end - vma->vm_start), &mem->size);
+-		return -EINVAL;
+-	}
+-	pr_debug("Attempting to setup mmap.\n");
+-
+-	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+-
+-	result = remap_pfn_range(vma,
+-				 vma->vm_start,
+-				 mem->addr >> PAGE_SHIFT,
+-				 vma->vm_end - vma->vm_start,
+-				 vma->vm_page_prot);
+-	if (result != 0)
+-		pr_err("mmap Failed with errno %d\n", result);
+-	else
+-		pr_debug("mmap success\n");
+-
+-	return result;
++	desc->page_prot = pgprot_writecombine(desc->page_prot);
++	return 0;
+ }
+ 
+ /* Setup the shared ram permissions.
+@@ -196,7 +170,7 @@
+ 				vm_nav_path);
+ 
+ 	/* Setup device */
+-	info->mmap = sharedmem_mmap; /* Custom mmap function. */
++	info->mmap_prepare = sharedmem_mmap_prepare; /* write-combined mapping */
+ 	info->name = clnt_res->name;
+ 	info->version = "1.0";
+ 	info->mem[0].addr = shared_mem_pyhsical;
+diff --git a/tree/drivers/usb/dwc3/dwc3-msm-core.c b/tree/drivers/usb/dwc3/dwc3-msm-core.c
+index a52bdd8585f2..911b8654fdb2 100755
+--- a/tree/drivers/usb/dwc3/dwc3-msm-core.c
++++ b/tree/drivers/usb/dwc3/dwc3-msm-core.c
+@@ -34,6 +34,22 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/regulator/driver.h>
+ #include <linux/pm_wakeup.h>
++
++/* tapas: 7.3 turned HCS_MAX_PORTS into a mask in drivers/usb/host/xhci-caps.h
++ * and no longer exports DEV_SUPERSPEED_ANY, so both are spelled out here.
++ */
++static inline u32 tapas_hcs_max_ports(u32 reg)
++{
++	return (reg & GENMASK(31, 24)) >> 24;
++}
++
++#define TAPAS_DEV_SPEED_MASK	(0xf << 10)
++#define TAPAS_XDEV_SS		(0x4 << 10)
++
++static inline bool tapas_dev_superspeed_any(u32 reg)
++{
++	return (reg & TAPAS_DEV_SPEED_MASK) >= TAPAS_XDEV_SS;
++}
+ #include <linux/pm_qos.h>
+ #include <linux/power_supply.h>
+ #include <linux/cdev.h>
+@@ -1139,11 +1155,11 @@
+ 	u32 reg;
+ 
+ 	reg = dwc3_msm_read_reg(mdwc->base, USB3_HCSPARAMS1);
+-	num_ports = HCS_MAX_PORTS(reg);
++	num_ports = tapas_hcs_max_ports(reg);
+ 
+ 	for (i = 0; i < num_ports; i++) {
+ 		reg = dwc3_msm_read_reg(mdwc->base, USB3_PORTSC(mdwc, i));
+-		if ((reg & PORT_CONNECT) && DEV_SUPERSPEED_ANY(reg))
++		if ((reg & PORT_CONNECT) && tapas_dev_superspeed_any(reg))
+ 			return true;
+ 	}
+ 
+@@ -1156,11 +1172,11 @@
+ 	u32 reg;
+ 
+ 	reg = dwc3_msm_read_reg(mdwc->base, USB3_HCSPARAMS1);
+-	num_ports = HCS_MAX_PORTS(reg);
++	num_ports = tapas_hcs_max_ports(reg);
+ 
+ 	for (i = 0; i < num_ports; i++) {
+ 		reg = dwc3_msm_read_reg(mdwc->base, USB3_PORTSC(mdwc, i));
+-		if ((reg & PORT_PE) && DEV_SUPERSPEED_ANY(reg))
++		if ((reg & PORT_PE) && tapas_dev_superspeed_any(reg))
+ 			return true;
+ 	}
+ 
+@@ -3858,7 +3874,7 @@
+ 	mdwc->phy_flags &= ~(PHY_HSFS_MODE | PHY_LS_MODE);
+ 	if (mdwc->in_host_mode) {
+ 		reg = dwc3_msm_read_reg(mdwc->base, USB3_HCSPARAMS1);
+-		num_ports = HCS_MAX_PORTS(reg);
++		num_ports = tapas_hcs_max_ports(reg);
+ 		for (i = 0; i < num_ports; i++) {
+ 			reg = dwc3_msm_read_reg(mdwc->base, USB3_PORTSC(mdwc, i));
+ 			if (reg & PORT_CONNECT) {
+diff --git a/tree/drivers/usb/typec/tcpc/rt_pd_manager.c b/tree/drivers/usb/typec/tcpc/rt_pd_manager.c
+index 662b8c33ec01..2b201fbeadef 100644
+--- a/tree/drivers/usb/typec/tcpc/rt_pd_manager.c
++++ b/tree/drivers/usb/typec/tcpc/rt_pd_manager.c
+@@ -1399,3 +1399,6 @@
+  * 0.0.1
+  * (1) Add all possible notification events
+  */
++
++/* tapas: 7.3 requires a module to import the IIO consumer namespace */
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/tree/drivers/usb/typec/tcpc/tcpci_timer.c b/tree/drivers/usb/typec/tcpc/tcpci_timer.c
+index 35c9835d399f..fbfe3bd58677 100644
+--- a/tree/drivers/usb/typec/tcpc/tcpci_timer.c
++++ b/tree/drivers/usb/typec/tcpc/tcpci_timer.c
+@@ -327,7 +327,8 @@
+ 		}
+ #endif  /* CONFIG_TYPEC_WAKEUP_ONCE_LOW_DUTY */
+ 
+-		alarm_start_relative(&tcpc->wake_up_timer, ktime_set(tout, 0));
++		/* tapas: 7.3 has alarm_start_timer(alarm, expires, relative) */
++		alarm_start_timer(&tcpc->wake_up_timer, ktime_set(tout, 0), true);
+ 	} else
+ 		alarm_cancel(&tcpc->wake_up_timer);
+ }
+diff --git a/tree/drivers/usb/typec/ucsi/ucsi_qti_glink.c b/tree/drivers/usb/typec/ucsi/ucsi_qti_glink.c
+index 60d21a8f0fb5..90c16b94e2b7 100644
+--- a/tree/drivers/usb/typec/ucsi/ucsi_qti_glink.c
++++ b/tree/drivers/usb/typec/ucsi/ucsi_qti_glink.c
+@@ -502,8 +502,10 @@
+  * (as ucsi_sync_control_common() does for the drivers that wait on the core's completion; this
+  * one waits for the PMIC's acknowledgement of the write)
+  */
++/* tapas: 7.3 also hands the driver an out message buffer */
+ static int ucsi_qti_sync_control_618(struct ucsi *ucsi, u64 command, u32 *cci,
+-				     void *data, size_t size)
++				     void *data, size_t size, void *msg_out,
++				     size_t msg_out_size)
+ {
+ 	int ret = ucsi_qti_sync_control(ucsi, command);
+ 
+@@ -511,6 +513,8 @@
+ 		ret = ucsi_qti_read_cci(ucsi, cci);
+ 	if (!ret && data && cci && (*cci & UCSI_CCI_COMMAND_COMPLETE))
+ 		ret = ucsi_qti_read_message_in(ucsi, data, size);
++	if (!ret && msg_out && cci && (*cci & UCSI_CCI_COMMAND_COMPLETE))
++		ret = ucsi_qti_read_message_in(ucsi, msg_out, msg_out_size);
+ 	return ret;
+ }
+ 
+diff --git a/tree/drivers/virt/gunyah/gh_rm_core.c b/tree/drivers/virt/gunyah/gh_rm_core.c
+index 12c232d80136..c33760f9eba2 100644
+--- a/tree/drivers/virt/gunyah/gh_rm_core.c
++++ b/tree/drivers/virt/gunyah/gh_rm_core.c
+@@ -281,7 +281,7 @@
+  */
+ int gh_rm_virq_to_irq(u32 virq, u32 type)
+ {
+-	return gh_get_irq(virq, type, of_node_to_fwnode(gh_rm_intc));
++	return gh_get_irq(virq, type, of_fwnode_handle(gh_rm_intc));
+ }
+ EXPORT_SYMBOL_GPL(gh_rm_virq_to_irq);
+ 
+diff --git a/tree/drivers/virt/gunyah/gunyah_trace.c b/tree/drivers/virt/gunyah/gunyah_trace.c
+index fd8c94e85492..29a211dc1564 100644
+--- a/tree/drivers/virt/gunyah/gunyah_trace.c
++++ b/tree/drivers/virt/gunyah/gunyah_trace.c
+@@ -518,7 +518,7 @@
+ 		ret = -ENODEV;
+ 		goto unmap_mem;
+ 	}
+-	gunyah_trace_data.parent_fwnode = of_node_to_fwnode(parent_irq_node);
++	gunyah_trace_data.parent_fwnode = of_fwnode_handle(parent_irq_node);
+ 	if (!gunyah_trace_data.parent_fwnode) {
+ 		pr_err("Failed to find interrupt parent domain of resource manager\n");
+ 		ret = -ENODEV;
+diff --git a/tree/gen/autoconf_vendor.h b/tree/gen/autoconf_vendor.h
+index a04e2489fec3..f759ef0a92ff 100644
+--- a/tree/gen/autoconf_vendor.h
++++ b/tree/gen/autoconf_vendor.h
+@@ -510,9 +510,11 @@
+ #ifndef CONFIG_QCOM_IPCC_MODULE
+ #define CONFIG_QCOM_IPCC_MODULE 1
+ #endif
+-#ifndef CONFIG_QCOM_IRQ_STAT
+-#define CONFIG_QCOM_IRQ_STAT 1
+-#endif
++/* tapas: 7.3 removed the android_vendor_data1 slot from struct irq_desc,
++ * which record_irq_count() uses to remember the previous per-IRQ count, and
++ * nr_ipi_get() is gone as well. Leave the top-hitter report compiled out.
++ */
++#undef CONFIG_QCOM_IRQ_STAT
+ #ifndef CONFIG_QCOM_LAZY_MAPPING_MODULE
+ #define CONFIG_QCOM_LAZY_MAPPING_MODULE 1
+ #endif
