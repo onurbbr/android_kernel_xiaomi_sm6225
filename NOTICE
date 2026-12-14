@@ -1,0 +1,129 @@
+Linux 7.3 for the Xiaomi Redmi Note 12 (SM6225 / khaje)
+=======================================================
+
+The kernel and vendor sources are not stored in this repository: they are
+fetched at build time from the upstream revisions pinned in
+build/config/sources.env and patched by the series under patches/. Each
+patch group keeps the licence of the tree it is derived from; the groups are
+almost all GNU General Public License version 2, and the GPL-3.0 groups are
+named as such below. The full text of the GPL-2.0 is in LICENSE, which does
+not relicense the GPL-3.0 material. Individual files in the fetched trees may
+carry their own SPDX header or a more specific licence; where a vendor tree
+ships its own COPYING, LICENSE or NOTICE file, that file governs the files in
+its directory.
+
+Contents by origin
+------------------
+
+patches/kernel
+    Changes against the Android Common Kernel, branch
+    android18-7.3-lts (Linux 7.3.3), fetched from
+    android.googlesource.com/kernel/common. Copyright the Linux kernel
+    contributors, Google LLC and the authors of each patch.
+    GPL-2.0 WITH Linux-syscall-note.
+
+patches/vendor/soc
+    Local state of the driver subset taken from the OnePlus SM8850 open
+    source release (commit fc30e541), used here as the vendor module source
+    for SM6225. Copyright Qualcomm Technologies, Inc. and OnePlus. GPL-2.0.
+    A number of directories in it are dead symlinks into a vendor/oplus/kernel
+    tree that is not part of this repository; they are shipped as they were in
+    the release.
+
+patches/vendor/techpacks
+    Local state of the Qualcomm khaje (SM6225) vendor module trees for
+    display, graphics, camera, video, audio, WLAN, Bluetooth, securemsm,
+    datarmnet, mmrm and dataipa, from the OPlus SM6225 open source release
+    (commit c984ff8c), plus touch-drivers from the Xiaomi SM6225 module
+    release (commit c151a640). Copyright Qualcomm Technologies, Inc., OPlus
+    and Xiaomi. GPL-2.0; several trees carry their own NOTICE and LICENSE
+    files (for example dataipa/drivers/LICENSE).
+
+patches/xiaomi
+    tapas board extras (ashmem, Goodix and FPC1020 fingerprint drivers, PMIC
+    vibrator, RTC and STM NFC drivers) from the Xiaomi kernel open source
+    release, and the adsprpc 5.15 userspace ABI shim. Copyright Xiaomi and the
+    original authors. GPL-2.0. The files were carried forward from the
+    previous tree and cannot be reconstructed from the Xiaomi release's sparse
+    checkout; the nearest recorded origin, MiCode/Xiaomi_Kernel_OpenSource at
+    345999da, is in build/config/sources.env.
+
+patches/features
+    The custom variant adds the feature series, each vendored as patches
+    against the trees above. Every feature's patches/features/<name>/README.md
+    records its upstream repository, commit and licence:
+
+    kernelsu     KernelSU-Next, commit b810f4c6 (the upstream dev branch). The
+                 kernel subtree is GPL-2.0 (kernel/LICENSE); the upstream
+                 repository as a whole is GPL-3.0. Copyright the KernelSU-Next
+                 and KernelSU contributors. Only the kernel subtree is
+                 redistributed here. Applied when susfs is not selected.
+
+    kernelsu-susfs
+                 The same tree from pershoot's fork, commit 980cce07 (the
+                 dev-susfs branch), which carries the kernel-side SUSFS glue
+                 SUSFS patches into. Licence as above, plus the pershoot
+                 contributors. Applied only when susfs is selected.
+
+    susfs        SUSFS by simonpunk and contributors, GPL-3.0. Ported to
+                 linux 6.18 by the WildKernels/GKI_KernelSU_SUSFS project,
+                 from susfs4ksu commit 68f62fae. Copyright simonpunk, the
+                 susfs4ksu contributors and the port's authors.
+
+    bbg          Baseband Guard by Github@showdo and contributors, GPL-2.0.
+                 Copyright vc-teahouse and the Baseband-guard contributors.
+
+    droidspaces  The kABI patch from DroidSpaces (ravindu644/Droidspaces-OSS,
+                 commit 0fbda401), GPL-3.0. Copyright ravindu644 and the
+                 DroidSpaces contributors. Only the one kernel patch is
+                 redistributed here; the application itself is not.
+
+    usb-arsenal  The PiKVM mass storage patch carried by USB-Arsenal
+                 (ravindu644/USB-Arsenal, commit ce04fbe2), GPL-3.0. Copyright
+                 Maxim Devaev and the PiKVM contributors.
+
+    nomount      The NoMount driver (maxsteeel/nomount, commit 6849f00a).
+                 The kernel driver is GPL-2.0-only; the userspace side of that
+                 repository is GPL-3.0-only and is not included here.
+
+    stock-config The stock GKI configuration Google publishes for 6.18,
+                 vendored as build/assets/stock-gki-6.18.config from
+                 kernel/prebuilts/6.18/arm64 commit 6b2d4fe8. GPL-2.0-only.
+                 Only the version line of the file is rewritten at build time.
+
+    performance  The low-risk tunings from WildKernels/kernel_patches
+    unicode-fix  (commit 70c394f1). GPL-2.0. The patches were re-authored
+                 against the branch base, so their From lines name this repository;
+                 the upstream origin of each change is recorded in the
+                 group's README.md.
+
+GPL-3.0 material
+----------------
+susfs, droidspaces and usb-arsenal are distributed under the GNU General
+Public License version 3 (NoMount's userspace, also GPL-3.0, is not
+included). They are kept in separate patch groups so a build that must stay
+GPL-2.0-only can drop them from patches/features/series.
+
+Third-party binaries in the installer
+-------------------------------------
+
+packaging/anykernel3 is the AnyKernel3 installer by osm0sis and contributors
+(https://github.com/osm0sis/AnyKernel3), GPL-3.0 for its scripts, plus these
+prebuilt tools:
+
+    tools/magiskboot         Magisk, Copyright topjohnwu, GPL-3.0
+    tools/magiskpolicy       Magisk, Copyright topjohnwu, GPL-3.0
+    tools/busybox            BusyBox, GPL-2.0
+    tools/fec                Android AOSP extras, Apache-2.0
+    tools/httools_static     Android AOSP ext4 tools, Apache-2.0
+    tools/lptools_static     Android AOSP lpmake tool, Apache-2.0
+    tools/snapshotupdater_static
+                             Android AOSP snapshot update tool, Apache-2.0
+
+These binaries are redistributed unmodified as part of the flashable zip so
+that it can run in recovery without a host-side toolchain. Their licences are
+compatible with redistribution; the corresponding sources are available from
+the projects named above.
+
+The licence of a component does not extend to the kernel image built from this
+repository, which is GPL-2.0.
