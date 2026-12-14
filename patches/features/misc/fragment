@@ -1,0 +1,40 @@
+# Filesystem and namespace options the platform and container runtimes
+# expect. Most are already on in gki_defconfig; they are set again here so a
+# future ACK release cannot quietly drop them from the custom variant.
+
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+
+# Symbol lookups by name, used by tracing and by module-free debug tooling.
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+
+# CPU bandwidth control, which is how Android enforces cgroup cpu limits.
+CONFIG_CFS_BANDWIDTH=y
+
+# nftables, the modern netfilter interface; iptables userspace goes through
+# NFT_COMPAT. Modules, so nothing is resident until a ruleset is loaded.
+CONFIG_NF_TABLES=m
+CONFIG_NF_TABLES_INET=y
+CONFIG_NF_TABLES_IPV4=y
+CONFIG_NF_TABLES_IPV6=y
+CONFIG_NF_TABLES_NETDEV=y
+CONFIG_NFT_COMPAT=m
+CONFIG_NFT_CT=m
+CONFIG_NFT_LIMIT=m
+CONFIG_NFT_LOG=m
+CONFIG_NFT_MASQ=m
+CONFIG_NFT_NAT=m
+CONFIG_NFT_NUMGEN=m
+CONFIG_NFT_QUEUE=m
+CONFIG_NFT_QUOTA=m
+CONFIG_NFT_REDIR=m
+CONFIG_NFT_REJECT=m
+CONFIG_NFT_SOCKET=m
+
+# Deliberately off. FANOTIFY changes enum ucount_type, struct
+# user_namespace.ucount_max and struct fsnotify_group, so enabling it breaks
+# the symbol CRCs of every GKI module built against the stock tree and those
+# modules then refuse to load. Nothing on the device needs it.
+# CONFIG_FANOTIFY is not set
