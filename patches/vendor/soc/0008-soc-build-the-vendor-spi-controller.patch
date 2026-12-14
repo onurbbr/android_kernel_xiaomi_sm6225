@@ -1,0 +1,12 @@
+diff --git a/tree/Kbuild b/tree/Kbuild
+index 1ac8f9c4bc09..1d63cb5f60ab 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -846,3 +846,7 @@
+ usb_f_gsi-y := drivers/usb/gadget/function/f_gsi.o drivers/usb/gadget/function/rndis.o
+ CFLAGS_drivers/usb/gadget/function/f_gsi.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
+ CFLAGS_drivers/usb/gadget/function/rndis.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
++
++obj-m += spi-msm-geni.o
++spi-msm-geni-y := drivers/spi/spi-msm-geni.o
++CFLAGS_drivers/spi/spi-msm-geni.o += -I$(M)/drivers/spi $(SOC_COMMON_INC)
