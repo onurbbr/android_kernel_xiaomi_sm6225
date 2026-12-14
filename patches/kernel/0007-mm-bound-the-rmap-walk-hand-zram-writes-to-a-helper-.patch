@@ -1,0 +1,1140 @@
+From 4c6ea10c242735db068ca02620f79a2cd5099796 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Mon, 14 Dec 2026 16:56:53 +0300
+Subject: mm: bound the rmap walk, hand zram writes to a helper,
+
+Three reclaim changes, each behind its own vm.* knob so it can be turned
+off at runtime:
+
+  - vm.rmap_walk_stop: a folio's rmap walk exists to answer one question
+    (referenced? dirty? mapped how often?). Once the answer cannot change
+    the caller's decision any more, stop walking instead of visiting every
+    mapping of a folio shared by many processes.
+  - vm.kcompressd: a kthread takes the anon folios kswapd is about to
+    write to zram, so the reclaim path does not pay the compression cost
+    itself. A second pass in vmscan picks up what is left.
+  - vm.reap_killed_mb: a process killed by another process is handed to
+    the OOM reaper once it holds more than this much anonymous memory, so
+    the memory comes back without waiting for every thread to exit.
+
+All three default to off or to the upstream behaviour.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/include/linux/oom.h b/include/linux/oom.h
+index 8360c3710..09b67265b 100644
+--- a/include/linux/oom.h
++++ b/include/linux/oom.h
+@@ -114,4 +114,5 @@ extern void dump_tasks(struct oom_control *oc);
+ extern struct task_struct *find_lock_task_mm(struct task_struct *p);
+ 
+ void add_to_oom_reaper(struct task_struct *p);
++extern int sysctl_reap_killed_mb;	/* kill_reap */
+ #endif /* _INCLUDE_LINUX_OOM_H */
+diff --git a/mm/internal.h b/mm/internal.h
+index 1d515b4b0..9f8a3688d 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -441,6 +441,7 @@ static inline vm_fault_t vmf_anon_prepare(struct vm_fault *vmf)
+ vm_fault_t do_swap_page(struct vm_fault *vmf);
+ vm_fault_t handle_pte_fault(struct vm_fault *vmf);
+ void folio_rotate_reclaimable(struct folio *folio);
++void reclaim_cpus_follow(const struct cpumask *allowed);	/* kswapd_mid, mm/vmscan.c */
+ bool __folio_end_writeback(struct folio *folio);
+ void deactivate_file_folio(struct folio *folio);
+ void folio_activate(struct folio *folio);
+@@ -565,6 +566,19 @@ extern unsigned long highest_memmap_pfn;
+ /*
+  * in mm/vmscan.c:
+  */
++/*
++ * rmap_stop: why reclaim asks for a folio's references (folio_referenced_why(),
++ * mm/rmap.c): with vm.rmap_walk_stop the walk over the folio's mappings ends as soon as what
++ * the caller will do with the folio can no longer change.
++ */
++enum folio_ref_why {
++	FOLIO_REF_ALL,		/* every mapping, as folio_referenced() */
++	FOLIO_REF_ACTIVE,	/* shrink_active_list(): keep the folio on the active list? */
++	FOLIO_REF_INACTIVE,	/* folio_check_references(): activate the folio? */
++};
++int folio_referenced_why(struct folio *folio, enum folio_ref_why why, int is_locked,
++			 struct mem_cgroup *memcg, vm_flags_t *vm_flags);
++
+ bool folio_isolate_lru(struct folio *folio);
+ void folio_putback_lru(struct folio *folio);
+ extern void reclaim_throttle(pg_data_t *pgdat, enum vmscan_throttle_state reason);
+diff --git a/mm/oom_kill.c b/mm/oom_kill.c
+index 8281f263b..e13f266d9 100644
+--- a/mm/oom_kill.c
++++ b/mm/oom_kill.c
+@@ -745,7 +745,23 @@ static void queue_oom_reaper(struct task_struct *tsk)
+ }
+ 
+ #ifdef CONFIG_SYSCTL
++/*
++ * kill_reap -- vm.reap_killed_mb: a process killed by another one is
++ * handed to the OOM reaper when it has more than this much anonymous memory and
++ * swap (in MB), so that the memory comes back without waiting for all its
++ * threads to exit (kernel/signal.c). 0: never.
++ */
++int sysctl_reap_killed_mb __read_mostly = 32;
++
+ static const struct ctl_table vm_oom_kill_table[] = {
++	{
++		.procname	= "reap_killed_mb",
++		.data		= &sysctl_reap_killed_mb,
++		.maxlen		= sizeof(sysctl_reap_killed_mb),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++	},
+ 	{
+ 		.procname	= "panic_on_oom",
+ 		.data		= &sysctl_panic_on_oom,
+diff --git a/mm/page_io.c b/mm/page_io.c
+index 4e8f1ad01..e829c397f 100644
+--- a/mm/page_io.c
++++ b/mm/page_io.c
+@@ -25,6 +25,11 @@
+ #include <linux/sched/task.h>
+ #include <linux/delayacct.h>
+ #include <linux/zswap.h>
++#include <linux/kfifo.h>
++#include <linux/kthread.h>
++#include <linux/sched/mm.h>
++#include <linux/sysctl.h>
++#include "internal.h"
+ #include "swap.h"
+ 
+ #undef CREATE_TRACE_POINTS
+@@ -237,6 +242,194 @@ static void swap_zeromap_folio_clear(struct folio *folio)
+ 	}
+ }
+ 
++/*
++ * kcompressd -- vm.kcompressd: kswapd hands the anon folios it writes to zram (a device
++ * that compresses inside the write call: __SWP_WRITE_SYNCHRONOUS_IO) to per-node kcompressd
++ * threads instead of compressing them itself, and goes on scanning (the kcompressd proposal
++ * posted to linux-mm in 2025, as on the phone's 5.15 kernel). The folio stays
++ * locked until a thread has written it, as during kswapd's own write, so a fault on it, swapoff
++ * and anything else that wants it waits on the folio lock as before; with the queue (256 folios
++ * a node) full, kswapd writes it itself. The value is how many threads per node may work (0:
++ * off, at most 4): the first takes every folio, each further one joins while the backlog is
++ * another quarter of the queue deep. Direct reclaim and every other writer, shmem and large
++ * folios write in place as before. The threads are a reclaim context like kswapd (PF_MEMALLOC:
++ * may use the reserves, never reclaim themselves; their time counts as memory stall for PSI, as
++ * kswapd's own does), are not freezable, so that a queued folio never stays locked across a
++ * suspend, and follow vm.reclaim_cpus (mm/vmscan.c) each time they wake. kswapd frees what they
++ * wrote: back on the LRU, a written folio goes to the cold end; still in kswapd's batch, it gets
++ * a second pass (kcompressd_written() in mm/vmscan.c).
++ *   vm.kcompressd_pages  folios the threads wrote; vm.kcompressd_freed  folios the second pass
++ *                        freed (statistics: not exact)
++ */
++int vm_kcompressd = 2;
++unsigned long kcompressd_freed;
++static unsigned long kcompressd_pages;
++
++#define KCOMPRESSD_QUEUE	256	/* folios a node */
++#define KCOMPRESSD_THREADS	4	/* a node: the most vm.kcompressd allows */
++
++struct kcompressd {
++	spinlock_t lock;		/* the producer: kswapd */
++	int nid;
++	struct kcompressd_worker {
++		struct kcompressd *kc;
++		wait_queue_head_t wait;
++	} worker[KCOMPRESSD_THREADS];
++	DECLARE_KFIFO(fifo, struct folio *, KCOMPRESSD_QUEUE);
++};
++
++static struct kcompressd *kcompressd_of[MAX_NUMNODES] __read_mostly;
++
++static bool kcompressd_queue(struct folio *folio)
++{
++	int threads = min(READ_ONCE(vm_kcompressd), KCOMPRESSD_THREADS), i;
++	unsigned long flags;
++	struct kcompressd *kc;
++	unsigned int queued;
++
++	if (threads <= 0 || !current_is_kswapd())
++		return false;
++	/* anon folios of one page, to a device that compresses in the write call (zram) */
++	flags = data_race(__swap_entry_to_info(folio->swap)->flags);
++	if (!folio_test_anon(folio) || folio_test_large(folio) ||
++	    (flags & (SWP_FS_OPS | __SWP_WRITE_SYNCHRONOUS_IO)) != __SWP_WRITE_SYNCHRONOUS_IO)
++		return false;
++	kc = READ_ONCE(kcompressd_of[folio_nid(folio)]);
++	if (!kc)
++		return false;
++	folio_get(folio);
++	spin_lock(&kc->lock);
++	queued = kfifo_in(&kc->fifo, &folio, 1) ? kfifo_len(&kc->fifo) : 0;
++	spin_unlock(&kc->lock);
++	if (!queued) {
++		folio_put(folio);
++		return false;	/* the queue is full: kswapd writes it itself */
++	}
++	/* the first thread for any folio, one more for each further quarter of the queue */
++	threads = min_t(int, threads, 1 + (queued - 1) / (KCOMPRESSD_QUEUE / KCOMPRESSD_THREADS));
++	for (i = 0; i < threads; i++)
++		if (wq_has_sleeper(&kc->worker[i].wait))
++			wake_up_interruptible(&kc->worker[i].wait);
++	return true;
++}
++
++static void kcompressd_write(struct folio *folio)
++{
++	/* as at the start of swap_writeout(): the owner may have gone while it was queued */
++	if (folio_free_swap(folio)) {
++		trace_android_vh_shrink_folio_lock_owner_clear(folio);
++		folio_unlock(folio);
++	} else {
++		__swap_writepage(folio, NULL);
++		kcompressd_pages++;
++		/*
++		 * kswapd met it still locked and kept it. Back on the LRU by now, it goes to the
++		 * cold end, where the next scan frees it, as kswapd would have right away had it
++		 * written the folio itself; still off the LRU, kswapd's second pass frees it
++		 * (kcompressd_written() in mm/vmscan.c).
++		 */
++		folio_rotate_reclaimable(folio);
++	}
++	folio_put(folio);
++}
++
++static int kcompressd(void *arg)
++{
++	struct kcompressd_worker *w = arg;
++	struct kcompressd *kc = w->kc;
++	unsigned long pflags;
++	struct folio *folio;
++
++	/*
++	 * As kswapd: may use the reserves, never reclaims itself. Not freezable: a queued (locked)
++	 * folio is always written, also while the system suspends.
++	 */
++	current->flags |= PF_MEMALLOC;
++	while (!kthread_should_stop()) {
++		const struct cpumask *node = cpumask_of_node(kc->nid);
++
++		wait_event_interruptible(w->wait, !kfifo_is_empty(&kc->fifo) ||
++					 kthread_should_stop());
++		/* the node's reclaim CPUs (vm.reclaim_cpus, mm/vmscan.c) */
++		reclaim_cpus_follow(cpumask_empty(node) ? cpu_online_mask : node);
++		psi_memstall_enter(&pflags);
++		__fs_reclaim_acquire(_THIS_IP_);
++		while (kfifo_out_spinlocked_noirqsave(&kc->fifo, &folio, 1, &kc->lock)) {
++			kcompressd_write(folio);
++			cond_resched();
++		}
++		__fs_reclaim_release(_THIS_IP_);
++		psi_memstall_leave(&pflags);
++	}
++	return 0;
++}
++
++static const struct ctl_table kcompressd_sysctls[] = {
++	{
++		.procname	= "kcompressd",
++		.data		= &vm_kcompressd,
++		.maxlen		= sizeof(vm_kcompressd),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_FOUR,
++	},
++	{
++		.procname	= "kcompressd_pages",
++		.data		= &kcompressd_pages,
++		.maxlen		= sizeof(kcompressd_pages),
++		.mode		= 0444,
++		.proc_handler	= proc_doulongvec_minmax,
++	},
++	{
++		.procname	= "kcompressd_freed",
++		.data		= &kcompressd_freed,
++		.maxlen		= sizeof(kcompressd_freed),
++		.mode		= 0444,
++		.proc_handler	= proc_doulongvec_minmax,
++	},
++};
++
++static int __init kcompressd_init(void)
++{
++	int nid, i;
++
++	for_each_node_state(nid, N_MEMORY) {
++		struct kcompressd *kc = kzalloc_node(sizeof(*kc), GFP_KERNEL, nid);
++
++		if (!kc) {
++			pr_err("kcompressd%d: no memory, kswapd compresses in place\n", nid);
++			continue;
++		}
++		spin_lock_init(&kc->lock);
++		INIT_KFIFO(kc->fifo);
++		kc->nid = nid;
++		/* every queue first: kswapd may wake one whose thread did not start (a no-op) */
++		for (i = 0; i < KCOMPRESSD_THREADS; i++) {
++			kc->worker[i].kc = kc;
++			init_waitqueue_head(&kc->worker[i].wait);
++		}
++		for (i = 0; i < KCOMPRESSD_THREADS; i++) {
++			struct task_struct *t;
++
++			t = i ? kthread_run(kcompressd, &kc->worker[i], "kcompressd%d:%d", nid, i) :
++				kthread_run(kcompressd, &kc->worker[i], "kcompressd%d", nid);
++			if (IS_ERR(t)) {
++				pr_err("kcompressd%d: worker %d not started (%ld)\n", nid, i,
++				       PTR_ERR(t));
++				break;
++			}
++		}
++		if (i)
++			WRITE_ONCE(kcompressd_of[nid], kc);
++		else
++			kfree(kc);
++	}
++	register_sysctl_init("vm", kcompressd_sysctls);
++	return 0;
++}
++late_initcall(kcompressd_init);
++
+ /*
+  * We may have stale swap cache pages in memory: notice
+  * them here and get rid of the unnecessary final write.
+@@ -285,6 +478,8 @@ int swap_writeout(struct folio *folio, struct swap_iocb **swap_plug)
+ 		return AOP_WRITEPAGE_ACTIVATE;
+ 	}
+ 
++	if (kcompressd_queue(folio))	/* kcompressd */
++		return 0;	/* still locked: a kcompressd thread writes it */
+ 	__swap_writepage(folio, swap_plug);
+ 	return 0;
+ out_unlock:
+diff --git a/mm/rmap.c b/mm/rmap.c
+index 7be317cb3..e20e69d82 100644
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -73,6 +73,8 @@
+ #include <linux/page_idle.h>
+ #include <linux/memremap.h>
+ #include <linux/userfaultfd_k.h>
++#include <linux/random.h>
++#include <linux/sysctl.h>
+ #include <linux/mm_inline.h>
+ #include <linux/oom.h>
+ 
+@@ -828,8 +830,81 @@ struct folio_referenced_arg {
+ 	int referenced;
+ 	vm_flags_t vm_flags;
+ 	struct mem_cgroup *memcg;
++	enum folio_ref_why stop;	/* rmap_stop */
+ };
+ 
++/*
++ * rmap_stop -- vm.rmap_walk_stop: reclaim's two looks at a folio's
++ * references end the walk over its mappings once what they decide is settled
++ * (Huawei's CONFIG_STOP_PAGE_REF; on 5.15 the same walk).
++ * A folio of a library that every process maps has hundreds of mappings to
++ * visit, and the first one or two of them that referenced it decide.
++ * vm.rmap_walk_stops: walks ended early (a statistic: not exact).
++ */
++static int sysctl_rmap_walk_stop __read_mostly = 1;
++static unsigned long rmap_walk_stops;
++
++static enum folio_ref_why folio_referenced_stop(struct folio *folio,
++						enum folio_ref_why why)
++{
++	if (why == FOLIO_REF_ALL || !READ_ONCE(sysctl_rmap_walk_stop) ||
++	    lru_gen_enabled())
++		return FOLIO_REF_ALL;
++	/* the active list keeps only file folios for having been referenced */
++	if (why == FOLIO_REF_ACTIVE && folio_test_swapbacked(folio))
++		return FOLIO_REF_ALL;
++	/*
++	 * A walk that ends early leaves the accessed bits of the mappings it did
++	 * not get to, and they would count the next time although the folio may
++	 * not have been touched since. Every other walk, on average, goes all the
++	 * way and clears them.
++	 */
++	if (get_random_u32() & 1)
++		return FOLIO_REF_ALL;
++	return why;
++}
++
++/* is what the caller will do with the folio settled by the references so far? */
++static bool folio_referenced_settled(struct folio *folio,
++				     struct folio_referenced_arg *pra)
++{
++	if (pra->referenced <= 0)
++		return false;
++	/* a file folio referenced through an executable mapping stays active */
++	if (pra->stop == FOLIO_REF_ACTIVE)
++		return pra->vm_flags & VM_EXEC;
++	/* what makes folio_check_references() activate a folio */
++	if (folio_test_referenced(folio) || pra->referenced > 1)
++		return true;
++	return (pra->vm_flags & VM_EXEC) && !folio_test_swapbacked(folio);
++}
++
++static const struct ctl_table rmap_stop_sysctls[] = {
++	{
++		.procname	= "rmap_walk_stop",
++		.data		= &sysctl_rmap_walk_stop,
++		.maxlen		= sizeof(sysctl_rmap_walk_stop),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++	{
++		.procname	= "rmap_walk_stops",
++		.data		= &rmap_walk_stops,
++		.maxlen		= sizeof(rmap_walk_stops),
++		.mode		= 0444,
++		.proc_handler	= proc_doulongvec_minmax,
++	},
++};
++
++static int __init rmap_stop_sysctl_init(void)
++{
++	register_sysctl_init("vm", rmap_stop_sysctls);
++	return 0;
++}
++late_initcall(rmap_stop_sysctl_init);
++
+ /*
+  * arg: folio_referenced_arg will be passed
+  */
+@@ -887,6 +962,9 @@ static bool folio_referenced_one(struct folio *folio,
+ 			pteval = ptep_get(pvmw.pte);
+ 
+ 		if (lru_gen_enabled() && pvmw.pte && pte_present(pteval)) {
++			/* look_around: the classic LRU's call of the hook (mm/vmscan.c) */
++			trace_android_vh_look_around(&pvmw, folio, vma, &referenced);
++
+ 				trace_android_vh_look_around(&pvmw, folio, vma, &referenced);
+ 			if (lru_gen_look_around(&pvmw))
+ 				referenced++;
+@@ -929,6 +1007,12 @@ static bool folio_referenced_one(struct folio *folio,
+ 	if (!pra->mapcount)
+ 		return false; /* To break the loop */
+ 
++	/* rmap_stop */
++	if (pra->stop != FOLIO_REF_ALL && folio_referenced_settled(folio, pra)) {
++		rmap_walk_stops++;
++		return false;
++	}
++
+ 	return true;
+ }
+ 
+@@ -968,8 +1052,8 @@ static bool invalid_folio_referenced_vma(struct vm_area_struct *vma, void *arg)
+  * Return: The number of mappings which referenced the folio. Return -1 if
+  * the function bailed out due to rmap lock contention.
+  */
+-int folio_referenced(struct folio *folio, int is_locked,
+-		     struct mem_cgroup *memcg, vm_flags_t *vm_flags)
++int folio_referenced_why(struct folio *folio, enum folio_ref_why why, int is_locked,
++			 struct mem_cgroup *memcg, vm_flags_t *vm_flags)
+ {
+ 	bool we_locked = false;
+ 	struct folio_referenced_arg pra = {
+@@ -997,6 +1081,7 @@ int folio_referenced(struct folio *folio, int is_locked,
+ 			return 1;
+ 	}
+ 
++	pra.stop = folio_referenced_stop(folio, why);	/* rmap_stop */
+ 	rmap_walk(folio, &rwc);
+ 	*vm_flags = pra.vm_flags;
+ 
+@@ -1005,6 +1090,13 @@ int folio_referenced(struct folio *folio, int is_locked,
+ 
+ 	return rwc.contended ? -1 : pra.referenced;
+ }
++
++/* rmap_stop: every mapping -- what modules get, all there was before vm.rmap_walk_stop */
++int folio_referenced(struct folio *folio, int is_locked,
++		     struct mem_cgroup *memcg, vm_flags_t *vm_flags)
++{
++	return folio_referenced_why(folio, FOLIO_REF_ALL, is_locked, memcg, vm_flags);
++}
+ EXPORT_SYMBOL_GPL(folio_referenced);
+ 
+ static int page_vma_mkclean_one(struct page_vma_mapped_walk *pvmw)
+diff --git a/mm/swap.h b/mm/swap.h
+index c6bdc5d21..e0d880832 100644
+--- a/mm/swap.h
++++ b/mm/swap.h
+@@ -196,6 +196,9 @@ static inline void swap_read_unplug(struct swap_iocb *plug)
+ void swap_write_unplug(struct swap_iocb *sio);
+ int swap_writeout(struct folio *folio, struct swap_iocb **swap_plug);
+ void __swap_writepage(struct folio *folio, struct swap_iocb **swap_plug);
++/* kcompressd: mm/page_io.c, and its second pass in mm/vmscan.c */
++extern int vm_kcompressd;
++extern unsigned long kcompressd_freed;
+ 
+ /* linux/mm/swap_state.c */
+ extern struct address_space swap_space __read_mostly;
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index dedade754..f608e0378 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -14,6 +14,7 @@
+ 
+ #include <linux/mm.h>
+ #include <linux/sched/mm.h>
++#include <linux/sched/rt.h>
+ #include <linux/module.h>
+ #include <linux/gfp.h>
+ #include <linux/kernel_stat.h>
+@@ -177,6 +178,13 @@ struct scan_control {
+ 	/* Number of pages freed so far during a call to shrink_zones() */
+ 	unsigned long nr_reclaimed;
+ 
++	/*
++	 * rmap_mapcount_keep: folios this run asked about, and how many of
++	 * them it kept for the number of processes that map them
++	 */
++	unsigned long nr_mapcount_asked;
++	unsigned long nr_mapcount_kept;
++
+ 	struct {
+ 		unsigned int dirty;
+ 		unsigned int unqueued_dirty;
+@@ -945,6 +953,304 @@ static bool lru_gen_set_refs(struct folio *folio, const vm_flags_t vm_flags)
+ }
+ #endif /* CONFIG_LRU_GEN */
+ 
++/*
++ * look_around -- vm.look_around: when reclaim's walk over the mappings of a folio on
++ * the inactive list finds one of its PTEs young, the other PTEs of that page table around it (16
++ * in all, inside the PMD and the VMA) are aged in the same pass and the folios that were young
++ * there are marked; when reclaim later asks about one of them, the mark is its answer -- kept,
++ * or activated if it was referenced before -- without a walk of its own. The classic LRU's
++ * counterpart of MGLRU's lru_gen_look_around() (after OnePlus' memload_opt look_around),
++ * on GKI's own vendor hooks, registered only while the switch is on: android_vh_look_around
++ * (folio_referenced_one(), mm/rmap.c), android_vh_check_folio_look_around_ref
++ * (folio_check_references()), android_vh_test_clear_look_around_ref (prep_new_page()) and
++ * android_vh_look_around_migrate_folio (folio_migrate_flags()); no module this phone loads
++ * registers any of them. Nothing while MGLRU is on (it looks around itself), nothing in
++ * VM_SPECIAL or hugetlb mappings. vm.look_around_skipped: walks saved (a statistic: not exact).
++ *
++ * The mark: a PG_ flag cannot be added without changing the KMI, so it is the spare bit of
++ * folio->flags just above them, as on 5.15. Bits NR_PAGEFLAGS (30) to LRU_REFS_PGOFF - 1 (52)
++ * are unused in this build; the 18 Pro Max's mi_mtmr.ko keeps marks of its own in bits 46-51,
++ * and memory allocation profiling's compressed mode (only with "compressed" on the command line)
++ * keeps its tags in all of them: look_around stays off then.
++ */
++#define PG_look_around		(__NR_PAGEFLAGS + 1)
++#define MI_MTMR_FIRST_FLAG	46
++#define LOOK_AROUND_MAX		8	/* PTEs on either side of the young one */
++
++static int sysctl_look_around __read_mostly = 1;
++static unsigned long look_around_skipped;
++static DEFINE_MUTEX(look_around_lock);
++static bool look_around_on;
++
++/* a young neighbour: as MGLRU's walk_update_folio(), its PTEs' dirty bit goes to the folio */
++static void look_around_mark(struct folio *folio, struct vm_area_struct *vma, bool dirty)
++{
++	if (dirty && !folio_test_dirty(folio) &&
++	    !(folio_test_anon(folio) && folio_test_swapbacked(folio) &&
++	      !folio_test_swapcache(folio)))
++		folio_mark_dirty(folio);
++	if (!test_bit(PG_look_around, &folio->flags.f))
++		set_bit(PG_look_around, &folio->flags.f);
++	if (vma->vm_flags & VM_EXEC)
++		folio_set_referenced(folio);
++}
++
++/* the PTEs around the young one at pvmw->address, under its page table lock */
++static void look_around(struct page_vma_mapped_walk *pvmw, struct folio *folio)
++{
++	struct vm_area_struct *vma = pvmw->vma;
++	struct pglist_data *pgdat = folio_pgdat(folio);
++	unsigned long addr = pvmw->address, start, end;
++	struct folio *last = NULL;
++	bool dirty = false;
++	pte_t *pte;
++	int i;
++
++	lockdep_assert_held(pvmw->ptl);
++
++	start = max(addr & PMD_MASK, vma->vm_start);
++	end = min(addr | ~PMD_MASK, vma->vm_end - 1) + 1;
++	if (end - start > 2 * LOOK_AROUND_MAX * PAGE_SIZE) {
++		if (addr - start < LOOK_AROUND_MAX * PAGE_SIZE)
++			end = start + 2 * LOOK_AROUND_MAX * PAGE_SIZE;
++		else if (end - addr < LOOK_AROUND_MAX * PAGE_SIZE)
++			start = end - 2 * LOOK_AROUND_MAX * PAGE_SIZE;
++		else {
++			start = addr - LOOK_AROUND_MAX * PAGE_SIZE;
++			end = addr + LOOK_AROUND_MAX * PAGE_SIZE;
++		}
++	}
++	pte = pvmw->pte - (addr - start) / PAGE_SIZE;
++
++	arch_enter_lazy_mmu_mode();
++	for (i = 0, addr = start; addr != end; i++, addr += PAGE_SIZE) {
++		pte_t ptent = ptep_get(pte + i);
++		unsigned long pfn = pte_pfn(ptent);
++		struct folio *young;
++
++		if (!pte_present(ptent) || is_zero_pfn(pfn) || pte_special(ptent))
++			continue;
++		if (!pte_young(ptent) && !mm_has_notifiers(vma->vm_mm))
++			continue;
++		if (!pfn_valid(pfn) || pfn < pgdat->node_start_pfn ||
++		    pfn >= pgdat_end_pfn(pgdat))
++			continue;
++		young = pfn_folio(pfn);
++		if (folio_nid(young) != pgdat->node_id)
++			continue;
++		if (!ptep_clear_young_notify(vma, addr, pte + i))
++			continue;
++		if (young != last) {
++			if (last)
++				look_around_mark(last, vma, dirty);
++			last = young;
++			dirty = false;
++		}
++		if (pte_dirty(ptent))
++			dirty = true;
++	}
++	if (last)
++		look_around_mark(last, vma, dirty);
++	arch_leave_lazy_mmu_mode();
++}
++
++/* android_vh_look_around: a mapping of a folio reclaim asks about, its PTE in pvmw */
++static void look_around_probe(void *unused, struct page_vma_mapped_walk *pvmw,
++			      struct folio *folio, struct vm_area_struct *vma, int *referenced)
++{
++	if (lru_gen_enabled() || folio_test_active(folio) ||
++	    (vma->vm_flags & (VM_SEQ_READ | VM_RAND_READ | VM_SPECIAL | VM_HUGETLB)) ||
++	    !pte_young(ptep_get(pvmw->pte)))
++		return;
++	look_around(pvmw, folio);
++	*referenced += 1;
++}
++
++/* android_vh_check_folio_look_around_ref: seen in use by a neighbour's walk, no walk of its own */
++static void look_around_check_probe(void *unused, struct folio *folio, int *ret)
++{
++	/* a decision taken before (mi_mtmr.ko's page_should_be_protected) stands */
++	if (*ret || lru_gen_enabled() || !test_bit(PG_look_around, &folio->flags.f) ||
++	    !test_and_clear_bit(PG_look_around, &folio->flags.f))
++		return;
++	look_around_skipped++;
++	if (folio_test_referenced(folio)) {
++		*ret = FOLIOREF_ACTIVATE;
++	} else {
++		folio_set_referenced(folio);
++		*ret = FOLIOREF_KEEP;
++	}
++}
++
++/* android_vh_test_clear_look_around_ref: every page allocated -- a read, unless a mark is left */
++static void look_around_alloc_probe(void *unused, struct page *page)
++{
++	if (unlikely(test_bit(PG_look_around, &page->flags.f)))
++		clear_bit(PG_look_around, &page->flags.f);
++}
++
++/* android_vh_look_around_migrate_folio: the mark goes over as a reference */
++static void look_around_migrate_probe(void *unused, struct folio *old, struct folio *new)
++{
++	if (test_bit(PG_look_around, &old->flags.f) &&
++	    test_and_clear_bit(PG_look_around, &old->flags.f))
++		folio_set_referenced(new);
++}
++
++/* with look_around_lock held */
++static int look_around_set(bool on)
++{
++	int ret;
++
++	if (on == look_around_on)
++		return 0;
++	if (!on) {
++		unregister_trace_android_vh_look_around(look_around_probe, NULL);
++		unregister_trace_android_vh_check_folio_look_around_ref(look_around_check_probe,
++									NULL);
++		unregister_trace_android_vh_look_around_migrate_folio(look_around_migrate_probe,
++								      NULL);
++		unregister_trace_android_vh_test_clear_look_around_ref(look_around_alloc_probe,
++								       NULL);
++		look_around_on = false;
++		return 0;
++	}
++#ifdef CONFIG_MEM_ALLOC_PROFILING
++	if (static_key_enabled(&mem_profiling_compressed))
++		return -EBUSY;
++#endif
++	ret = register_trace_android_vh_test_clear_look_around_ref(look_around_alloc_probe, NULL);
++	if (ret)
++		goto out;
++	ret = register_trace_android_vh_look_around_migrate_folio(look_around_migrate_probe, NULL);
++	if (ret)
++		goto out_alloc;
++	ret = register_trace_android_vh_check_folio_look_around_ref(look_around_check_probe, NULL);
++	if (ret)
++		goto out_migrate;
++	ret = register_trace_android_vh_look_around(look_around_probe, NULL);
++	if (ret)
++		goto out_check;
++	look_around_on = true;
++	return 0;
++
++out_check:
++	unregister_trace_android_vh_check_folio_look_around_ref(look_around_check_probe, NULL);
++out_migrate:
++	unregister_trace_android_vh_look_around_migrate_folio(look_around_migrate_probe, NULL);
++out_alloc:
++	unregister_trace_android_vh_test_clear_look_around_ref(look_around_alloc_probe, NULL);
++out:
++	pr_err("look_around: vendor hooks not registered: %d\n", ret);
++	return ret;
++}
++
++static int look_around_sysctl(const struct ctl_table *table, int write, void *buffer,
++			      size_t *lenp, loff_t *ppos)
++{
++	int ret;
++
++	mutex_lock(&look_around_lock);
++	ret = proc_dointvec_minmax(table, write, buffer, lenp, ppos);
++	if (!ret && write) {
++		ret = look_around_set(READ_ONCE(sysctl_look_around));
++		if (ret)
++			WRITE_ONCE(sysctl_look_around, look_around_on);
++	}
++	mutex_unlock(&look_around_lock);
++	return ret;
++}
++
++static const struct ctl_table look_around_sysctls[] = {
++	{
++		.procname	= "look_around",
++		.data		= &sysctl_look_around,
++		.maxlen		= sizeof(sysctl_look_around),
++		.mode		= 0644,
++		.proc_handler	= look_around_sysctl,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++	{
++		.procname	= "look_around_skipped",
++		.data		= &look_around_skipped,
++		.maxlen		= sizeof(look_around_skipped),
++		.mode		= 0444,
++		.proc_handler	= proc_doulongvec_minmax,
++	},
++};
++
++static int __init look_around_init(void)
++{
++	/* under the fields packed at the top of folio->flags, and under mi_mtmr.ko's marks */
++	BUILD_BUG_ON(PG_look_around >= LRU_REFS_PGOFF);
++	BUILD_BUG_ON(PG_look_around >= MI_MTMR_FIRST_FLAG);
++
++	mutex_lock(&look_around_lock);
++	if (look_around_set(READ_ONCE(sysctl_look_around)))
++		WRITE_ONCE(sysctl_look_around, 0);
++	mutex_unlock(&look_around_lock);
++	register_sysctl_init("vm", look_around_sysctls);
++	return 0;
++}
++late_initcall(look_around_init);
++
++/*
++ * rmap_mapcount_keep -- vm.rmap_mapcount_keep: a folio mapped by that
++ * many processes or more is taken as in use -- activated, or left on the active
++ * list -- without the walk over its mappings that would find out (Xiaomi's
++ * mi_rmap_efficiency rule, here for both places that ask; on 5.15
++ * the same rule). vm.rmap_mapcount_kept: folios kept.
++ */
++static int sysctl_rmap_mapcount_keep __read_mostly = 32;
++static unsigned long rmap_mapcount_kept;	/* a statistic: not exact */
++
++static bool rmap_mapcount_keeps(struct folio *folio, struct scan_control *sc)
++{
++	int min = READ_ONCE(sysctl_rmap_mapcount_keep);
++
++	if (min < 2 || lru_gen_enabled())
++		return false;
++	sc->nr_mapcount_asked++;
++	if (folio_mapcount(folio) < min)
++		return false;
++	/*
++	 * Once this run has had to try harder, not more than one folio in 16 of
++	 * those it asked about: memory that many processes share cannot starve it.
++	 */
++	if (sc->priority < DEF_PRIORITY - 2 &&
++	    sc->nr_mapcount_kept > (sc->nr_mapcount_asked >> 4))
++		return false;
++	sc->nr_mapcount_kept++;
++	rmap_mapcount_kept++;
++	return true;
++}
++
++static const struct ctl_table rmap_mapcount_sysctls[] = {
++	{
++		.procname	= "rmap_mapcount_keep",
++		.data		= &sysctl_rmap_mapcount_keep,
++		.maxlen		= sizeof(sysctl_rmap_mapcount_keep),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++	},
++	{
++		.procname	= "rmap_mapcount_kept",
++		.data		= &rmap_mapcount_kept,
++		.maxlen		= sizeof(rmap_mapcount_kept),
++		.mode		= 0444,
++		.proc_handler	= proc_doulongvec_minmax,
++	},
++};
++
++static int __init rmap_mapcount_sysctl_init(void)
++{
++	register_sysctl_init("vm", rmap_mapcount_sysctls);
++	return 0;
++}
++late_initcall(rmap_mapcount_sysctl_init);
++
+ static enum folio_references folio_check_references(struct folio *folio,
+ 						  struct scan_control *sc)
+ {
+@@ -959,8 +1265,12 @@ static enum folio_references folio_check_references(struct folio *folio,
+ 	if (ret)
+ 		return ret;
+ 
+-	referenced_ptes = folio_referenced(folio, 1, sc->target_mem_cgroup,
+-					   &vm_flags);
++	/* rmap_mapcount_keep: so many processes map it that one of them uses it */
++	if (rmap_mapcount_keeps(folio, sc))
++		return FOLIOREF_ACTIVATE;
++
++	referenced_ptes = folio_referenced_why(folio, FOLIO_REF_INACTIVE, 1,	/* rmap_stop */
++					       sc->target_mem_cgroup, &vm_flags);
+ 
+ 	/*
+ 	 * The supposedly reclaimable folio was found to be in a VM_LOCKED vma.
+@@ -2127,6 +2437,71 @@ static int current_may_throttle(void)
+ 	return !(current->flags & PF_LOCAL_THROTTLE);
+ }
+ 
++#ifdef CONFIG_SWAP
++/*
++ * kcompressd: the threads mostly write a folio while kswapd still holds it off the LRU
++ * with the rest of its batch (kswapd met it locked and kept it), so kcompressd_write()'s move to
++ * the cold end does not find it on the list, and it would go back to the head of the inactive
++ * list, kept in RAM and in zram until the list has come round. As MGLRU's evict_folios() does
++ * for a folio whose writeback ended while it was off the LRU (mainline 359a5e1416ca): the folios
++ * written meanwhile -- unlocked, clean, unmapped, still in the swap cache -- are set aside while
++ * the rest of the batch goes back (so that one still being written is on the LRU for
++ * kcompressd_write() to move), then get one more pass, which frees them.
++ */
++static void kcompressd_written(struct list_head *folio_list, struct list_head *written,
++			       struct scan_control *sc)
++{
++	struct folio *folio, *next;
++
++	if (!READ_ONCE(vm_kcompressd) || !current_is_kswapd())
++		return;
++	list_for_each_entry_safe(folio, next, folio_list, lru) {
++		if (!folio_test_anon(folio) || !folio_test_swapcache(folio) ||
++		    folio_test_large(folio) || folio_test_active(folio) ||
++		    folio_test_referenced(folio) || folio_test_unevictable(folio) ||
++		    folio_mapped(folio) || folio_test_locked(folio) ||
++		    folio_test_dirty(folio) || folio_test_writeback(folio))
++			continue;
++		list_move(&folio->lru, written);
++		/* (shrink_folio_list() counts it again) */
++		sc->nr_scanned -= folio_nr_pages(folio);
++	}
++}
++
++/* the second pass, and back to the LRU what it leaves (NR_ISOLATED went down with the batch) */
++static unsigned int kcompressd_retry(struct list_head *written, struct lruvec *lruvec,
++				     struct scan_control *sc)
++{
++	struct reclaim_stat stat;
++	unsigned int nr;
++
++	if (list_empty(written))
++		return 0;
++	nr = shrink_folio_list(written, lruvec_pgdat(lruvec), sc, &stat, false,
++			       lruvec_memcg(lruvec));
++	spin_lock_irq(&lruvec->lru_lock);
++	move_folios_to_lru(lruvec, written, true);
++	if (!cgroup_reclaim(sc))
++		__count_vm_events(PGSTEAL_KSWAPD, nr);
++	count_memcg_events(lruvec_memcg(lruvec), PGSTEAL_KSWAPD, nr);
++	__count_vm_events(PGSTEAL_ANON, nr);
++	spin_unlock_irq(&lruvec->lru_lock);
++	kcompressd_freed += nr;
++	return nr;
++}
++#else
++static inline void kcompressd_written(struct list_head *folio_list, struct list_head *written,
++				      struct scan_control *sc)
++{
++}
++
++static inline unsigned int kcompressd_retry(struct list_head *written, struct lruvec *lruvec,
++					    struct scan_control *sc)
++{
++	return 0;
++}
++#endif
++
+ /*
+  * shrink_inactive_list() is a helper for shrink_node().  It returns the number
+  * of reclaimed pages
+@@ -2136,6 +2511,7 @@ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 		enum lru_list lru)
+ {
+ 	LIST_HEAD(folio_list);
++	LIST_HEAD(written);	/* kcompressd: kcompressd_written() */
+ 	unsigned long nr_scanned = 0;
+ 	unsigned int nr_reclaimed = 0;
+ 	unsigned long nr_taken;
+@@ -2179,6 +2555,7 @@ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 
+ 	nr_reclaimed = shrink_folio_list(&folio_list, pgdat, sc, &stat, false,
+ 					 lruvec_memcg(lruvec));
++	kcompressd_written(&folio_list, &written, sc);	/* kcompressd */
+ 
+ 	spin_lock_irq(&lruvec->lru_lock);
+ 	move_folios_to_lru(lruvec, &folio_list, true);
+@@ -2194,6 +2571,7 @@ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 
+ 	lru_note_cost_unlock_irq(lruvec, file, stat.nr_pageout,
+ 					nr_scanned - nr_reclaimed);
++	nr_reclaimed += kcompressd_retry(&written, lruvec, sc);	/* kcompressd */
+ 
+ 	/*
+ 	 * If dirty folios are scanned that are not queued for IO, it
+@@ -2314,13 +2692,20 @@ static void shrink_active_list(unsigned long nr_to_scan,
+ 			continue;
+ 		}
+ 
++		/* rmap_mapcount_keep: it stays active without a look at each mapping */
++		if (rmap_mapcount_keeps(folio, sc)) {
++			nr_rotated += folio_nr_pages(folio);
++			list_add(&folio->lru, &l_active);
++			continue;
++		}
++
+ 		trace_android_vh_page_referenced_check_bypass(folio, nr_to_scan, lru, &bypass);
+ 		if (bypass)
+ 			goto skip_folio_referenced;
+ 
+ 		/* Referenced or rmap lock contention: rotate */
+-		if (folio_referenced(folio, 0, sc->target_mem_cgroup,
+-				     &vm_flags) != 0) {
++		if (folio_referenced_why(folio, FOLIO_REF_ACTIVE, 0,	/* rmap_stop */
++					 sc->target_mem_cgroup, &vm_flags) != 0) {
+ 			/*
+ 			 * Identify referenced, file-backed active folios and
+ 			 * give them one more trip around the active list. So
+@@ -6820,6 +7205,15 @@ static unsigned long do_try_to_free_pages(struct zonelist *zonelist,
+ 	return 0;
+ }
+ 
++/*
++ * throttle_exempt -- vm.throttle_exempt: a thread with a real-time policy or a negative
++ * nice value is not put to sleep by throttle_direct_reclaim() when the reserves run low; it
++ * reclaims for itself right away, as kernel threads do (what OnePlus' kernels do for real-time and
++ * "UX" tasks). vm.throttle_exempt_count: how often that happened.
++ */
++static int vm_throttle_exempt = 1;
++static unsigned long vm_throttle_exempt_count;
++
+ static bool allow_direct_reclaim(pg_data_t *pgdat)
+ {
+ 	struct zone *zone;
+@@ -6924,6 +7318,12 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
+ 	if (bypass)
+ 		goto out;
+ 
++	/* throttle_exempt */
++	if (READ_ONCE(vm_throttle_exempt) && (rt_or_dl_task(current) || task_nice(current) < 0)) {
++		vm_throttle_exempt_count++;
++		goto out;
++	}
++
+ 	/* Account for the throttling */
+ 	count_vm_event(PGSCAN_DIRECT_THROTTLE);
+ 
+@@ -7679,6 +8079,125 @@ static void kswapd_try_to_sleep(pg_data_t *pgdat, int alloc_order, int reclaim_o
+ 	finish_wait(&pgdat->kswapd_wait, &wait);
+ }
+ 
++/*
++ * kswapd_mid -- vm.kswapd_mid, vm.reclaim_cpus: kswapd runs on the reclaim CPUs, looked
++ * at again each time it is woken, and so do the kcompressd threads that write its zram folios
++ * (mm/page_io.c) each time they wake, as on the phone's 5.15 kernel. Not on the little cores:
++ * there reclaim took 2-2.5x the CPU time per page and the compositor, which runs there, missed
++ * 168-215 frames against 41 while apps started; not on the fastest cluster, which the app in
++ * front wants.
++ *   vm.reclaim_cpus  1 the middle clusters (default), 2 the slowest cluster where there is a
++ *                    faster one, 0 no preference; told apart by CPU capacity (little 302, middle
++ *                    891, prime 1024 on this phone; with fewer than three kinds there is no
++ *                    middle cluster, and no preference)
++ *   vm.kswapd_mid    1 kswapd follows vm.reclaim_cpus (default); 0 back to the CPUs of its node
++ *                    that its cpuset allows
++ * A thread moves the next time it wakes. 6.18 lets kswapd run on every CPU of its node and puts it
++ * back there whenever a CPU comes online (kthreads_online_cpu()). This vendor's perf HAL, once
++ * /proc/kswapd_c is there (perf_helper.ko), writes kswapd's pid into /dev/cpuset/kswapd (CPUs 0-7,
++ * from init.target.rc) when it starts and whenever that node signals, and has a perflock that
++ * writes the cpuset's cpus. Each of these takes effect at once and holds until kswapd next wakes,
++ * when it is narrowed to the reclaim CPUs again: only kswapd moves itself here, and only when its
++ * CPUs differ, so the two never go back and forth; with vm.kswapd_mid 0 the cpuset decides.
++ */
++static int vm_reclaim_cpus __read_mostly = 1;
++static int vm_kswapd_mid __read_mostly = 1;
++
++/* the CPUs vm.reclaim_cpus @which names: none where there is no such cluster */
++static void reclaim_cpus_mask(int which, struct cpumask *mask)
++{
++	unsigned long cap, lo = ULONG_MAX, hi = 0;
++	int cpu;
++
++	cpumask_clear(mask);
++	if (which != 1 && which != 2)
++		return;
++	for_each_possible_cpu(cpu) {
++		cap = arch_scale_cpu_capacity(cpu);
++		lo = min(lo, cap);
++		hi = max(hi, cap);
++	}
++	for_each_possible_cpu(cpu) {
++		cap = arch_scale_cpu_capacity(cpu);
++		/* 1: strictly between the slowest and the fastest; 2: the slowest, with a faster one */
++		if (which == 1 ? (cap > lo && cap < hi) : (cap == lo && lo < hi))
++			cpumask_set_cpu(cpu, mask);
++	}
++}
++
++/* move the calling kernel thread onto the reclaim CPUs within @allowed, if it is not there */
++void reclaim_cpus_follow(const struct cpumask *allowed)
++{
++	cpumask_var_t want;
++
++	if (!alloc_cpumask_var(&want, GFP_KERNEL))
++		return;
++	reclaim_cpus_mask(READ_ONCE(vm_reclaim_cpus), want);
++	cpumask_and(want, want, allowed);
++	/* (active: a CPU that is paused is online, but takes no task) */
++	if (!cpumask_intersects(want, cpu_active_mask))
++		cpumask_copy(want, allowed);
++	if (!cpumask_equal(current->cpus_ptr, want))
++		set_cpus_allowed_ptr(current, want);
++	free_cpumask_var(want);
++}
++
++/* vm.kswapd_mid turned off: back to the CPUs of its node that its cpuset allows */
++static void kswapd_unfollow(const struct cpumask *node)
++{
++	cpumask_var_t mask;
++
++	if (!alloc_cpumask_var(&mask, GFP_KERNEL))
++		return;
++	cpuset_cpus_allowed(current, mask);
++	if (!cpumask_and(mask, mask, node))
++		cpumask_copy(mask, node);
++	set_cpus_allowed_ptr(current, mask);
++	free_cpumask_var(mask);
++}
++
++/* each time kswapd is woken: onto the reclaim CPUs, or, switched off, back to its cpuset's */
++static void kswapd_place(pg_data_t *pgdat, bool *mid)
++{
++	const struct cpumask *node = cpumask_of_node(pgdat->node_id);
++
++	if (READ_ONCE(vm_kswapd_mid) && !cpumask_empty(node)) {
++		reclaim_cpus_follow(node);
++		*mid = true;
++	} else if (*mid) {
++		kswapd_unfollow(node);
++		*mid = false;
++	}
++}
++
++static const struct ctl_table kswapd_mid_sysctls[] = {
++	{
++		.procname	= "kswapd_mid",
++		.data		= &vm_kswapd_mid,
++		.maxlen		= sizeof(vm_kswapd_mid),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++	{
++		.procname	= "reclaim_cpus",
++		.data		= &vm_reclaim_cpus,
++		.maxlen		= sizeof(vm_reclaim_cpus),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_TWO,
++	},
++};
++
++static int __init kswapd_mid_sysctl_init(void)
++{
++	register_sysctl_init("vm", kswapd_mid_sysctls);
++	return 0;
++}
++late_initcall(kswapd_mid_sysctl_init);
++
+ /*
+  * The background pageout daemon, started as a kernel thread
+  * from the init process.
+@@ -7698,6 +8217,7 @@ static int kswapd(void *p)
+ 	unsigned int highest_zoneidx = MAX_NR_ZONES - 1;
+ 	pg_data_t *pgdat = (pg_data_t *)p;
+ 	struct task_struct *tsk = current;
++	bool mid = false;	/* kswapd_mid */
+ 
+ 	/*
+ 	 * Tell the memory management that we're a "memory allocator",
+@@ -7753,6 +8273,7 @@ static int kswapd(void *p)
+ 		 * but kcompactd is woken to compact for the original
+ 		 * request (alloc_order).
+ 		 */
++		kswapd_place(pgdat, &mid);	/* kswapd_mid */
+ 		trace_mm_vmscan_kswapd_wake(pgdat->node_id, highest_zoneidx,
+ 						alloc_order);
+ 		trace_android_rvh_vmscan_kswapd_wake(pgdat->node_id, highest_zoneidx,
+@@ -7908,6 +8429,22 @@ void __meminit kswapd_stop(int nid)
+ }
+ 
+ static const struct ctl_table vmscan_sysctl_table[] = {
++	{	/* throttle_exempt */
++		.procname	= "throttle_exempt",
++		.data		= &vm_throttle_exempt,
++		.maxlen		= sizeof(vm_throttle_exempt),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++	{
++		.procname	= "throttle_exempt_count",
++		.data		= &vm_throttle_exempt_count,
++		.maxlen		= sizeof(vm_throttle_exempt_count),
++		.mode		= 0444,
++		.proc_handler	= proc_doulongvec_minmax,
++	},
+ 	{
+ 		.procname	= "swappiness",
+ 		.data		= &vm_swappiness,
+-- 
+2.56.1
+

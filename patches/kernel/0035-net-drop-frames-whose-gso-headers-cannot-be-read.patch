@@ -1,0 +1,328 @@
+From 3d836964cbdaec501595d5d72c39c61b7083cd49 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Mon, 14 Dec 2026 18:31:37 +0300
+Subject: net: drop frames whose GSO headers cannot be read
+
+qdisc_pkt_len_init() trusted the skb's GSO metadata: it took the transport
+offset as a header length, read the header only if it happened to be
+linear, and let gso_segs multiply it into qdisc_pkt_len(). A crafted GSO
+skb could therefore claim a huge on-wire length, and deficit schedulers
+would spin in their refill loops instead of moving on.
+
+Make it return a drop reason: pull the headers it needs, reject a negative
+offset, a TCP header shorter than its own struct, more segments than
+GSO_MAX_SEGS, and a resulting length past QDISC_PKT_LEN_MAX. The enqueue
+path frees the skb with that reason and accounts the drop.
+
+Two related hardening pieces from the same set come along: receive-side
+frames whose accumulated headroom exceeds the header-offset budget are
+dropped as SKB_DROP_REASON_SKB_RX_HEADROOM, and a network namespace no
+longer tears down the state its device notifiers use while devices that
+another context unregistered are still in netdev_run_todo(): struct net
+counts them in dev_unreg_pending and default_device_exit_batch() waits.
+
+diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
+index be1f9d068..25f64abfb 100644
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -270,6 +270,7 @@
+ 	SKB_WITH_OVERHEAD((PAGE_SIZE << (ORDER)) - (X))
+ #define SKB_MAX_HEAD(X)		(SKB_MAX_ORDER((X), 0))
+ #define SKB_MAX_ALLOC		(SKB_MAX_ORDER(0, 2))
++#define SKB_MAX_RX_HEADROOM	(U16_MAX / 2)
+ 
+ /* return minimum truesize of one skb containing X bytes of data */
+ #define SKB_TRUESIZE(X) ((X) +						\
+diff --git a/include/net/dropreason-core.h b/include/net/dropreason-core.h
+index 58d91ccc5..bb8ab14c3 100644
+--- a/include/net/dropreason-core.h
++++ b/include/net/dropreason-core.h
+@@ -79,6 +79,7 @@
+ 	FN(UNHANDLED_PROTO)		\
+ 	FN(SKB_CSUM)			\
+ 	FN(SKB_GSO_SEG)			\
++	FN(SKB_BAD_GSO)			\
+ 	FN(SKB_UCOPY_FAULT)		\
+ 	FN(DEV_HDR)			\
+ 	FN(DEV_READY)			\
+@@ -129,6 +130,7 @@
+ 	FN(DUALPI2_STEP_DROP)		\
+ 	FN(PSP_INPUT)			\
+ 	FN(PSP_OUTPUT)			\
++	FN(SKB_RX_HEADROOM)		\
+ 	FNe(MAX)
+ 
+ /**
+@@ -420,6 +422,8 @@ enum skb_drop_reason {
+ 	SKB_DROP_REASON_SKB_CSUM,
+ 	/** @SKB_DROP_REASON_SKB_GSO_SEG: gso segmentation error */
+ 	SKB_DROP_REASON_SKB_GSO_SEG,
++	/** @SKB_DROP_REASON_SKB_BAD_GSO: malicious gso packet. */
++	SKB_DROP_REASON_SKB_BAD_GSO,
+ 	/**
+ 	 * @SKB_DROP_REASON_SKB_UCOPY_FAULT: failed to copy data from user space,
+ 	 * e.g., via zerocopy_sg_from_iter() or skb_orphan_frags_rx()
+@@ -616,6 +620,11 @@ enum skb_drop_reason {
+ 	SKB_DROP_REASON_PSP_INPUT,
+ 	/** @SKB_DROP_REASON_PSP_OUTPUT: PSP output checks failed */
+ 	SKB_DROP_REASON_PSP_OUTPUT,
++	/**
++	 * @SKB_DROP_REASON_SKB_RX_HEADROOM: accumulated receive headroom
++	 * exceeds the header-offset budget.
++	 */
++	SKB_DROP_REASON_SKB_RX_HEADROOM,
+ 	/**
+ 	 * @SKB_DROP_REASON_MAX: the maximum of core drop reasons, which
+ 	 * shouldn't be used as a real 'reason' - only for tracing code gen
+diff --git a/include/net/net_namespace.h b/include/net/net_namespace.h
+index cb664f6e3..cba1b53cc 100644
+--- a/include/net/net_namespace.h
++++ b/include/net/net_namespace.h
+@@ -68,6 +68,7 @@ struct net {
+ 	spinlock_t		rules_mod_lock;
+ 
+ 	unsigned int		dev_base_seq;	/* protected by rtnl_mutex */
++	atomic_t		dev_unreg_pending; /* devices in netdev_run_todo() */
+ 	u32			ifindex;
+ 
+ 	spinlock_t		nsid_lock;
+diff --git a/net/core/dev.c b/net/core/dev.c
+index 206b79f37..872bd56bb 100644
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -4144,53 +4144,74 @@ struct sk_buff *validate_xmit_skb_list(struct sk_buff *skb, struct net_device *d
+ }
+ EXPORT_SYMBOL_GPL(validate_xmit_skb_list);
+ 
+-static void qdisc_pkt_len_init(struct sk_buff *skb)
++static enum skb_drop_reason qdisc_pkt_len_init(struct sk_buff *skb)
+ {
+ 	struct skb_shared_info *shinfo = skb_shinfo(skb);
++	unsigned int hdr_len, tlen;
++	u32 gso_segs;
+ 
+ 	qdisc_skb_cb(skb)->pkt_len = skb->len;
++	if (!shinfo->gso_size)
++		return SKB_NOT_DROPPED_YET;
++
++	gso_segs = shinfo->gso_segs;
+ 
+ 	/* To get more precise estimation of bytes sent on wire,
+ 	 * we add to pkt_len the headers size of all segments
+ 	 */
+-	if (shinfo->gso_size && skb_transport_header_was_set(skb)) {
+-		u16 gso_segs = shinfo->gso_segs;
+-		unsigned int hdr_len;
+-
+-		/* mac layer + network layer */
+-		if (!skb->encapsulation)
+-			hdr_len = skb_transport_offset(skb);
+-		else
+-			hdr_len = skb_inner_transport_offset(skb);
+-
+-		/* + transport layer */
+-		if (likely(shinfo->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))) {
+-			const struct tcphdr *th;
+-			struct tcphdr _tcphdr;
+-
+-			th = skb_header_pointer(skb, hdr_len,
+-						sizeof(_tcphdr), &_tcphdr);
+-			if (likely(th))
+-				hdr_len += __tcp_hdrlen(th);
+-		} else if (shinfo->gso_type & SKB_GSO_UDP_L4) {
+-			struct udphdr _udphdr;
+ 
+-			if (skb_header_pointer(skb, hdr_len,
+-					       sizeof(_udphdr), &_udphdr))
+-				hdr_len += sizeof(struct udphdr);
+-		}
+-
+-		if (unlikely(shinfo->gso_type & SKB_GSO_DODGY)) {
+-			int payload = skb->len - hdr_len;
+-
+-			/* Malicious packet. */
+-			if (payload <= 0)
+-				return;
+-			gso_segs = DIV_ROUND_UP(payload, shinfo->gso_size);
+-			shinfo->gso_segs = gso_segs;
+-		}
+-		qdisc_skb_cb(skb)->pkt_len += (gso_segs - 1) * hdr_len;
++	/* mac layer + network layer */
++	if (!skb->encapsulation) {
++		if (unlikely(!skb_transport_header_was_set(skb)))
++			return SKB_NOT_DROPPED_YET;
++		hdr_len = skb_transport_offset(skb);
++	} else {
++		hdr_len = skb_inner_transport_offset(skb);
++	}
++	/* + transport layer */
++	if (likely(shinfo->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))) {
++		const struct tcphdr *th;
++
++		/* A header in front of skb->data gives a negative offset. */
++		if ((int)hdr_len < 0 ||
++		    !pskb_may_pull(skb, hdr_len + sizeof(struct tcphdr)))
++			return SKB_DROP_REASON_SKB_BAD_GSO;
++
++		th = (const struct tcphdr *)(skb->data + hdr_len);
++		tlen = __tcp_hdrlen(th);
++		if (tlen < sizeof(*th))
++			return SKB_DROP_REASON_SKB_BAD_GSO;
++		hdr_len += tlen;
++		if (!pskb_may_pull(skb, hdr_len))
++			return SKB_DROP_REASON_SKB_BAD_GSO;
++	} else if (shinfo->gso_type & SKB_GSO_UDP_L4) {
++		if (!pskb_may_pull(skb, hdr_len + sizeof(struct udphdr)))
++			return SKB_DROP_REASON_SKB_BAD_GSO;
++		hdr_len += sizeof(struct udphdr);
++	}
++
++	/* prior pskb_may_pull() might have changed skb->head. */
++	shinfo = skb_shinfo(skb);
++	if (unlikely(shinfo->gso_type & SKB_GSO_DODGY)) {
++		int payload = skb->len - hdr_len;
++
++		/* Malicious packet. */
++		if (payload <= 0)
++			return SKB_DROP_REASON_SKB_BAD_GSO;
++		gso_segs = DIV_ROUND_UP(payload, shinfo->gso_size);
++		/* shinfo->gso_segs is a 16bit field.
++		 * Also make sure untrusted gso_size/hdr_len can not inflate
++		 * qdisc_pkt_len() beyond QDISC_PKT_LEN_MAX, or deficit
++		 * schedulers could spin in their refill loops.
++		 */
++		if (unlikely(gso_segs > GSO_MAX_SEGS ||
++			     skb->len + (u64)(gso_segs - 1) * hdr_len >
++			     QDISC_PKT_LEN_MAX))
++			return SKB_DROP_REASON_SKB_BAD_GSO;
++		shinfo->gso_segs = gso_segs;
+ 	}
++	qdisc_skb_cb(skb)->pkt_len += (gso_segs - 1) * hdr_len;
++	return SKB_NOT_DROPPED_YET;
+ }
+ 
+ static int dev_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *q,
+@@ -4780,6 +4801,12 @@ int __dev_queue_xmit(struct sk_buff *skb, struct net_device *sb_dev)
+ 		     (SKBTX_SCHED_TSTAMP | SKBTX_BPF)))
+ 		__skb_tstamp_tx(skb, NULL, NULL, skb->sk, SCM_TSTAMP_SCHED);
+ 
++	reason = qdisc_pkt_len_init(skb);
++	if (unlikely(reason)) {
++		dev_core_stats_tx_dropped_inc(dev);
++		kfree_skb_reason(skb, reason);
++		return -EINVAL;
++	}
+ 	/* Disable soft irqs for various locks below. Also
+ 	 * stops preemption for RCU.
+ 	 */
+@@ -4787,7 +4814,6 @@ int __dev_queue_xmit(struct sk_buff *skb, struct net_device *sb_dev)
+ 
+ 	skb_update_prio(skb);
+ 
+-	qdisc_pkt_len_init(skb);
+ 	tcx_set_ingress(skb, false);
+ #ifdef CONFIG_NET_EGRESS
+ 	if (static_branch_unlikely(&egress_needed_key)) {
+@@ -5987,6 +6013,10 @@ static int __netif_receive_skb_core(struct sk_buff **pskb, bool pfmemalloc,
+ 	trace_netif_receive_skb(skb);
+ 
+ 	orig_dev = skb->dev;
++	if (unlikely(skb_headroom(skb) > SKB_MAX_RX_HEADROOM)) {
++		drop_reason = SKB_DROP_REASON_SKB_RX_HEADROOM;
++		goto drop;
++	}
+ 
+ 	skb_reset_network_header(skb);
+ #if !defined(CONFIG_DEBUG_NET)
+@@ -10854,6 +10884,14 @@ atomic_t dev_unreg_count = ATOMIC_INIT(0);
+ static void net_set_todo(struct net_device *dev)
+ {
+ 	list_add_tail(&dev->todo_list, &net_todo_list);
++	atomic_inc(&dev_net(dev)->dev_unreg_pending);
++}
++
++/* Paired with net_set_todo(). @net must not be used after this call. */
++static void net_unreg_done(struct net *net)
++{
++	if (atomic_dec_and_test(&net->dev_unreg_pending))
++		wake_up(&netdev_unregistering_wq);
+ }
+ 
+ static netdev_features_t netdev_sync_upper_features(struct net_device *lower,
+@@ -11725,6 +11763,7 @@ void netdev_run_todo(void)
+ 		if (unlikely(dev->reg_state != NETREG_UNREGISTERING)) {
+ 			netdev_WARN(dev, "run_todo but not unregistering\n");
+ 			list_del(&dev->todo_list);
++			net_unreg_done(dev_net(dev));
+ 			continue;
+ 		}
+ 
+@@ -11736,8 +11775,11 @@ void netdev_run_todo(void)
+ 
+ 	cnt = 0;
+ 	while (!list_empty(&list)) {
++		struct net *net;
++
+ 		dev = netdev_wait_allrefs_any(&list);
+ 		list_del(&dev->todo_list);
++		net = dev_net(dev);
+ 
+ 		/* paranoia */
+ 		BUG_ON(netdev_refcnt_read(dev) != 1);
+@@ -11756,6 +11798,8 @@ void netdev_run_todo(void)
+ 
+ 		/* Free network device */
+ 		kobject_put(&dev->dev.kobj);
++
++		net_unreg_done(net);
+ 	}
+ 	if (cnt && atomic_sub_and_test(cnt, &dev_unreg_count))
+ 		wake_up(&netdev_unregistering_wq);
+@@ -13082,6 +13126,17 @@ static void __net_exit default_device_exit_net(struct net *net)
+ 	}
+ }
+ 
++static bool __net_exit netns_dev_unreg_pending(const struct list_head *net_list)
++{
++	struct net *net;
++
++	list_for_each_entry(net, net_list, exit_list) {
++		if (atomic_read(&net->dev_unreg_pending))
++			return true;
++	}
++	return false;
++}
++
+ static void __net_exit default_device_exit_batch(struct list_head *net_list)
+ {
+ 	/* At exit all network devices most be removed from a network
+@@ -13109,6 +13164,16 @@ static void __net_exit default_device_exit_batch(struct list_head *net_list)
+ 	}
+ 	unregister_netdevice_many(&dev_kill_list);
+ 	rtnl_unlock();
++
++	/* Devices of these netns unregistered from another context
++	 * (e.g. a veth whose peer was deleted) can still be waiting
++	 * in netdev_run_todo() for their last references, while
++	 * NETDEV_UNREGISTER is rebroadcast for them. Wait for them
++	 * before pernet exit handlers tear down the state used by
++	 * netdevice notifiers, and before the netns is freed.
++	 * No new unregistration can start: all devices are unlisted.
++	 */
++	wait_event(netdev_unregistering_wq, !netns_dev_unreg_pending(net_list));
+ }
+ 
+ static struct pernet_operations __net_initdata default_device_ops = {
+diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
+index 68bdc3073..bf0f1e60c 100644
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -7421,7 +7421,7 @@ static void tcp_reqsk_record_syn(const struct sock *sk,
+ 			saved_syn->network_hdrlen = skb_network_header_len(skb);
+ 			saved_syn->tcp_hdrlen = tcp_hdrlen(skb);
+ 			memcpy(saved_syn->data, base, len);
+-			req->saved_syn = saved_syn;
++			RCU_INIT_POINTER(req->saved_syn, saved_syn);
+ 		}
+ 	}
+ }

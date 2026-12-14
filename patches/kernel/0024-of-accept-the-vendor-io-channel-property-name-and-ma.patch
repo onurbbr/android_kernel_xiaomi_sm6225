@@ -1,0 +1,43 @@
+From 4ca890d9328ba6dec58a675bb9ab244a8a2b4e57 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:37 +0300
+Subject: of: accept the vendor io-channel property name and make
+ it optional
+
+The device tree for this SoC describes its ADC consumers with a singular
+"io-channel" property, and not every consumer has one. of_graph rejects
+both: the name is unknown, and the plural form is required.
+
+Accept "io-channel" as well, and mark the lookup optional so a node
+without it still probes.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ drivers/of/property.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/of/property.c b/drivers/of/property.c
+index 4e3524227..c45b2fb10 100644
+--- a/drivers/of/property.c
++++ b/drivers/of/property.c
+@@ -1382,7 +1382,7 @@ DEFINE_SIMPLE_PROP(clocks, "clocks", "#clock-cells")
+ DEFINE_SIMPLE_PROP(interconnects, "interconnects", "#interconnect-cells")
+ DEFINE_SIMPLE_PROP(iommus, "iommus", "#iommu-cells")
+ DEFINE_SIMPLE_PROP(mboxes, "mboxes", "#mbox-cells")
+-DEFINE_SIMPLE_PROP(io_channels, "io-channels", "#io-channel-cells")
++DEFINE_SIMPLE_PROP(io_channels, "io-channel", "#io-channel-cells")
+ DEFINE_SIMPLE_PROP(io_backends, "io-backends", "#io-backend-cells")
+ DEFINE_SIMPLE_PROP(dmas, "dmas", "#dma-cells")
+ DEFINE_SIMPLE_PROP(power_domains, "power-domains", "#power-domain-cells")
+@@ -1527,7 +1527,7 @@ static const struct supplier_bindings of_supplier_bindings[] = {
+ 	{ .parse_prop = parse_iommus, .optional = true, },
+ 	{ .parse_prop = parse_iommu_maps, .optional = true, },
+ 	{ .parse_prop = parse_mboxes, },
+-	{ .parse_prop = parse_io_channels, },
++	{ .parse_prop = parse_io_channels, .optional = true, },
+ 	{ .parse_prop = parse_io_backends, },
+ 	{ .parse_prop = parse_dmas, .optional = true, },
+ 	{ .parse_prop = parse_power_domains, },
+-- 
+2.56.1
+
