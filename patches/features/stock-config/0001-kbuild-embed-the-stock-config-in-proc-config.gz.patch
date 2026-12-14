@@ -1,0 +1,34 @@
+From 78cd6b5dd4cd760c8a7393120b4b19b504515ac4 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 19:59:04 +0300
+Subject: kbuild: embed the stock config in /proc/config.gz
+
+/proc/config.gz is read by the platform and by anyone inspecting the
+device. It should describe the kernel Google ships, not the local overlay,
+so the embedded configuration is taken from the stock defconfig that the
+build writes into the output directory rather than from the build's own
+.config.
+
+Reading it from the output directory keeps the source tree clean: the
+release string carries the source tree's HEAD, and a file written into the
+tree at build time would move that commit on every build. The rule keeps
+FORCE, so changing the defconfig still rebuilds config_data.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/kernel/Makefile b/kernel/Makefile
+index 2cf7909..dfc44d0 100644
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -159,7 +159,7 @@ $(obj)/config_data.gz: $(obj)/config_data FORCE
+ 
+ filechk_cat = cat $<
+ 
+-$(obj)/config_data: $(KCONFIG_CONFIG) FORCE
++$(obj)/config_data: $(objtree)/stock_defconfig FORCE
+ 	$(call filechk,cat)
+ 
+ # kheaders_data.tar.xz
+-- 
+2.56.1
+
