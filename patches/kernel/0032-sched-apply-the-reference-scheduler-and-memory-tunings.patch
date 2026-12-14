@@ -1,0 +1,174 @@
+From 79806f292d196d5d1b3fdd375bbcc2bacad131b9 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Mon, 14 Dec 2026 18:31:37 +0300
+Subject: sched: apply the reference scheduler and memory tunings
+
+Bring the scheduler, the reclaim defaults and zram's sysfs surface in line
+with the tree this board was brought up on, now that the base is the ACK
+LTS branch:
+
+- NEXT_BUDDY is on, so a woken task preempts the current one; the phone
+  feels this on every tap and scroll.
+- PELT runs with a 16 ms half-life (sched_pelt_lshift=1, multiplier 2), so
+  EAS and schedutil react twice as fast to UI bursts.
+- vm.swappiness is 100: with zram the kernel cannot know what a page costs
+  to get back, so swapping aggressively beats dropping cache.
+- swap readahead is off (page_cluster 0). Clustered reads are a win on
+  rotating media and a loss on flash-backed zram.
+- zram no longer forces a 16 GiB default size, size comes from the
+  platform, and /sys/block/zramX/max_comp_streams is kept as a shim since
+  6.18 allocates streams per CPU but Android's libfs_mgr still reads and
+  writes the attribute.
+
+diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
+index a64aac093..5baa9af9b 100644
+--- a/drivers/block/zram/zram_drv.c
++++ b/drivers/block/zram/zram_drv.c
+@@ -100,7 +100,7 @@ static const struct kernel_param_ops recomp_now_ops = {
+ 	.set = recomp_now_set,
+ };
+ module_param_cb(recomp_now, &recomp_now_ops, NULL, 0200);
+-static unsigned int disksize_mb = 16384;
++static unsigned int disksize_mb;
+ module_param(disksize_mb, uint, 0644);
+ static unsigned long recomp_rounds, recomp_ms;
+ module_param(recomp_rounds, ulong, 0444);
+@@ -3593,6 +3593,45 @@ static DEVICE_ATTR_WO(mem_limit);
+ static DEVICE_ATTR_WO(mem_used_max);
+ static DEVICE_ATTR_WO(idle);
+ static DEVICE_ATTR_RW(comp_algorithm);
++
++/*
++ * 6.18 allocates compression streams per CPU, so the old tunable has nothing
++ * left to control. Android's libfs_mgr still writes and reads it, so keep it
++ * as a compatibility shim that reports the number of online CPUs.
++ */
++static ssize_t max_comp_streams_show(struct device *dev,
++				     struct device_attribute *attr,
++				     char *buf)
++{
++	struct zram *zram = dev_to_zram(dev);
++	u32 val;
++
++	guard(rwsem_read)(&zram->init_lock);
++	val = zram->max_comp_streams ? zram->max_comp_streams : num_online_cpus();
++	return sysfs_emit(buf, "%u\n", val);
++}
++
++static ssize_t max_comp_streams_store(struct device *dev,
++				      struct device_attribute *attr,
++				      const char *buf,
++				      size_t len)
++{
++	struct zram *zram = dev_to_zram(dev);
++	int val;
++	int ret;
++
++	ret = kstrtoint(buf, 0, &val);
++	if (ret < 0)
++		return ret;
++	if (val <= 0)
++		return -EINVAL;
++
++	guard(rwsem_write)(&zram->init_lock);
++	zram->max_comp_streams = min_t(u32, val, num_possible_cpus());
++	return len;
++}
++
++static DEVICE_ATTR_RW(max_comp_streams);
+ #ifdef CONFIG_ZRAM_WRITEBACK
+ static DEVICE_ATTR_RO(bd_stat);
+ static DEVICE_ATTR_RW(backing_dev);
+@@ -3617,6 +3656,7 @@ static struct attribute *zram_disk_attrs[] = {
+ 	&dev_attr_mem_used_max.attr,
+ 	&dev_attr_idle.attr,
+ 	&dev_attr_comp_algorithm.attr,
++	&dev_attr_max_comp_streams.attr,
+ #ifdef CONFIG_ZRAM_WRITEBACK
+ 	&dev_attr_bd_stat.attr,
+ 	&dev_attr_backing_dev.attr,
+diff --git a/drivers/block/zram/zram_drv.h b/drivers/block/zram/zram_drv.h
+index f667480be..9965ab3b1 100644
+--- a/drivers/block/zram/zram_drv.h
++++ b/drivers/block/zram/zram_drv.h
+@@ -144,6 +144,8 @@ struct zram {
+ 	u64 disksize;	/* bytes */
+ 	const char *comp_algs[ZRAM_MAX_COMPS];
+ 	s8 num_active_comps;
++	/* Compatibility value exposed through /sys/block/zramX/max_comp_streams */
++	u32 max_comp_streams;
+ 	/*
+ 	 * zram is claimed so open request will be failed
+ 	 */
+diff --git a/kernel/sched/features.h b/kernel/sched/features.h
+index 659c0970c..daf9f24d4 100644
+--- a/kernel/sched/features.h
++++ b/kernel/sched/features.h
+@@ -29,7 +29,7 @@ SCHED_FEAT(PREEMPT_SHORT, true)
+  * wakeup-preemption), since its likely going to consume data we
+  * touched, increases cache locality.
+  */
+-SCHED_FEAT(NEXT_BUDDY, false)
++SCHED_FEAT(NEXT_BUDDY, true)
+ 
+ /*
+  * Allow completely ignoring cfs_rq->next; which can be set from various
+diff --git a/kernel/sched/pelt.c b/kernel/sched/pelt.c
+index 2e48f1864..cbe003d56 100644
+--- a/kernel/sched/pelt.c
++++ b/kernel/sched/pelt.c
+@@ -518,11 +518,14 @@ bool update_other_load_avgs(struct rq *rq)
+ 		update_irq_load_avg(rq, 0);
+ }
+ 
+-__read_mostly unsigned int sched_pelt_lshift;
++/* Default to a 16 ms PELT half-life (multiplier 2) so EAS/schedutil react
++ * twice as fast to UI and Recents bursts.
++ */
++__read_mostly unsigned int sched_pelt_lshift = 1;
+ 
+ #ifdef CONFIG_SYSCTL
+ #include <trace/hooks/sched.h>
+-static unsigned int sysctl_sched_pelt_multiplier = 1;
++static unsigned int sysctl_sched_pelt_multiplier = 2;
+ 
+ static int sched_pelt_multiplier(const struct ctl_table *table, int write, void *buffer,
+ 			  size_t *lenp, loff_t *ppos)
+diff --git a/mm/swap.c b/mm/swap.c
+index 1efca364b..7587e7d15 100644
+--- a/mm/swap.c
++++ b/mm/swap.c
+@@ -1155,17 +1155,10 @@ static const struct ctl_table swap_sysctl_table[] = {
+  */
+ void __init swap_setup(void)
+ {
+-	unsigned long megs = PAGES_TO_MB(totalram_pages());
+-
+-	/* Use a smaller cluster for small-memory machines */
+-	if (megs < 16)
+-		page_cluster = 2;
+-	else
+-		page_cluster = 3;
+-	/*
+-	 * Right now other parts of the system means that we
+-	 * _really_ don't want to cluster much more
++	/* No swap readahead: this device swaps to zram over flash, where
++	 * clustered reads cost more than they save.
+ 	 */
++	page_cluster = 0;
+ 
+ 	register_sysctl_init("vm", swap_sysctl_table);
+ }
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index f608e0378..4297fd411 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -220,7 +220,7 @@ struct scan_control {
+ /*
+  * From 0 .. MAX_SWAPPINESS.  Higher means more swappy.
+  */
+-int vm_swappiness = 60;
++int vm_swappiness = 100;
+ 
+ static int sc_swappiness(struct scan_control *sc, struct mem_cgroup *memcg)
+ {

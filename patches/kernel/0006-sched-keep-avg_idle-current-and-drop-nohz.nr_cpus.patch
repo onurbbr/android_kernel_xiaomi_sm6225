@@ -1,0 +1,159 @@
+From 273e3e84f770be25ce42e0ac948a145564c9c1ee Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:39:26 +0300
+Subject: sched: keep avg_idle current and drop nohz.nr_cpus
+
+Two scheduler details, both with the reasoning next to the code:
+
+  - avg_idle is only aged when the CPU enters idle, so a CPU that becomes
+    busy by any other route leaves a stale stamp and the next wakeup
+    affinity decision sees an idle interval that never happened. Stamp
+    it wherever the runqueue stops being idle.
+  - the nohz idle-balance kick reads an atomic per-CPU counter on every
+    tick path. The idle CPU mask already answers the same question; test
+    the mask, and only after the balance deadline, the way mainline 7.0
+    does.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ kernel/sched/core.c  | 28 ++++++++++++++++++++--------
+ kernel/sched/fair.c  | 26 ++++++++++++++++----------
+ kernel/sched/idle.c  |  1 +
+ kernel/sched/sched.h |  1 +
+ 4 files changed, 38 insertions(+), 18 deletions(-)
+
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index d0c1b1e7d..2a329fa0a 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -4426,18 +4426,30 @@ ttwu_do_activate(struct rq *rq, struct task_struct *p, int wake_flags,
+ 		p->sched_class->task_woken(rq, p);
+ 		rq_repin_lock(rq, rf);
+ 	}
++}
+ 
+-	if (rq->idle_stamp) {
+-		u64 delta = rq_clock(rq) - rq->idle_stamp;
+-		u64 max = 2*rq->max_idle_balance_cost;
++/*
++ * avg_idle: the CPU stops being idle, however its new task got there
++ * (mainline 7.0 4b603f1551a7 and 7.3 c6dcd97c8be7): the idle spell since the
++ * stamp counts into avg_idle; without a stamp there is nothing to count.
++ */
++void update_rq_avg_idle(struct rq *rq)
++{
++	u64 idle_stamp = rq->idle_stamp;
++	u64 delta, max;
+ 
+-		update_avg(&rq->avg_idle, delta);
++	if (!idle_stamp)
++		return;
+ 
+-		if (rq->avg_idle > max)
+-			rq->avg_idle = max;
++	delta = rq_clock(rq) - idle_stamp;
+ 
+-		rq->idle_stamp = 0;
+-	}
++	update_avg(&rq->avg_idle, delta);
++
++	max = 2 * rq->max_idle_balance_cost;
++	if (rq->avg_idle > max)
++		rq->avg_idle = max;
++
++	rq->idle_stamp = 0;
+ }
+ 
+ /*
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 54510cf2b..db91cc22d 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -7477,7 +7477,6 @@ static DEFINE_PER_CPU(cpumask_var_t, should_we_balance_tmpmask);
+ 
+ static struct {
+ 	cpumask_var_t idle_cpus_mask;
+-	atomic_t nr_cpus;
+ 	int has_blocked;		/* Idle CPUS has blocked load */
+ 	int needs_update;		/* Newly idle CPUs need their next_balance collated */
+ 	unsigned long next_balance;     /* in jiffy units */
+@@ -12808,20 +12807,29 @@ static void nohz_balancer_kick(struct rq *rq)
+ 	 */
+ 	nohz_balance_exit_idle(rq);
+ 
+-	/*
+-	 * None are in tickless mode and hence no need for NOHZ idle load
+-	 * balancing:
+-	 */
+-	if (likely(!atomic_read(&nohz.nr_cpus)))
+-		return;
+-
+ 	if (READ_ONCE(nohz.has_blocked) &&
+ 	    time_after(now, READ_ONCE(nohz.next_blocked)))
+ 		flags = NOHZ_STATS_KICK;
+ 
++	/*
++	 * Most of the time system is not 100% busy. i.e nohz.nr_cpus > 0
++	 * Skip the read if time is not due.
++	 *
++	 * If none are in tickless mode, there maybe a narrow window
++	 * (28 jiffies, HZ=1000) where flags maybe set and kick_ilb called.
++	 * But idle load balancing is not done as find_new_ilb fails.
++	 * That's very rare. So read nohz.nr_cpus only if time is due.
++	 */
+ 	if (time_before(now, nohz.next_balance))
+ 		goto out;
+ 
++	/*
++	 * None are in tickless mode and hence no need for NOHZ idle load
++	 * balancing (mainline 7.0's nohz.nr_cpus removal)
++	 */
++	if (unlikely(cpumask_empty(nohz.idle_cpus_mask)))
++		return;
++
+ 	trace_android_rvh_sched_nohz_balancer_kick(rq, &flags, &done);
+ 	if (done)
+ 		goto out;
+@@ -12936,7 +12944,6 @@ void nohz_balance_exit_idle(struct rq *rq)
+ 
+ 	rq->nohz_tick_stopped = 0;
+ 	cpumask_clear_cpu(rq->cpu, nohz.idle_cpus_mask);
+-	atomic_dec(&nohz.nr_cpus);
+ 
+ 	set_cpu_sd_state_busy(rq->cpu);
+ }
+@@ -12994,7 +13001,6 @@ void nohz_balance_enter_idle(int cpu)
+ 	rq->nohz_tick_stopped = 1;
+ 
+ 	cpumask_set_cpu(cpu, nohz.idle_cpus_mask);
+-	atomic_inc(&nohz.nr_cpus);
+ 
+ 	/*
+ 	 * Ensures that if nohz_idle_balance() fails to observe our
+diff --git a/kernel/sched/idle.c b/kernel/sched/idle.c
+index 09559f852..11bc8a504 100644
+--- a/kernel/sched/idle.c
++++ b/kernel/sched/idle.c
+@@ -479,6 +479,7 @@ static void put_prev_task_idle(struct rq *rq, struct task_struct *prev, struct t
+ {
+ 	update_curr_idle(rq);
+ 	scx_update_idle(rq, false, true);
++	update_rq_avg_idle(rq);		/* avg_idle */
+ }
+ 
+ static void set_next_task_idle(struct rq *rq, struct task_struct *next, bool first)
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 1afe0d259..46770d9e5 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -1688,6 +1688,7 @@ static inline struct cfs_rq *group_cfs_rq(struct sched_entity *grp)
+ 
+ #endif /* !CONFIG_FAIR_GROUP_SCHED */
+ 
++extern void update_rq_avg_idle(struct rq *rq);	/* avg_idle */
+ extern void update_rq_clock(struct rq *rq);
+ 
+ /*
+-- 
+2.56.1
+
