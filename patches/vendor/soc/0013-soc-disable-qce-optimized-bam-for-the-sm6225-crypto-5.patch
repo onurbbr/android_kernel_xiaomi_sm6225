@@ -1,0 +1,66 @@
+From: onurbbr <onurbuber@engineer.com>
+Date: Sun, 20 Dec 2026 12:40:00 +0300
+Subject: soc: disable QCE_OPTIMIZED_BAM for the SM6225 Crypto 5 BAM
+
+CONFIG_QCE_OPTIMIZED_BAM was enabled by the donor SM8850 config. That
+setting shifts the SPS BAM pipe registers to 0xC000 for Crypto 6
+(canoe), whereas SM6225 uses the standard Crypto 5 NDP 4K layout with
+P_CTRL at 0x13000. With the optimized map, qce_open -> sps_connect ->
+bam_pipe_init(pipe 6) wrote P_RST to 0x01b16004 inside TZ/XPU-owned BAM
+space and the SoC hard-locked, resetting the device (0x800C1).
+
+Drop the define from gen/autoconf_vendor.h and assets/tp-autoconf.h,
+mark it not set in gen/fragment.config, and pin it to n in the tapas
+override bzl files.
+---
+diff --git a/tree/configs/tapas_overrides.bzl b/tree/configs/tapas_overrides.bzl
+index 143ace4..512d7a2 100755
+--- a/tree/configs/tapas_overrides.bzl
++++ b/tree/configs/tapas_overrides.bzl
+@@ -8,6 +8,8 @@ tapas_overrides_config = {
+     # kalama's CPU frequency driver, and Gunyah's virtual watchdog the 13 Pro loads at first stage
+     "CONFIG_ARM_QCOM_CPUFREQ_HW": "m",
+     "CONFIG_GH_VIRT_WATCHDOG": "m",
++    # SM6225 Crypto 5 BAM uses P_CTRL at 0x13000, not the 0xC000 optimized map
++    "CONFIG_QCE_OPTIMIZED_BAM": "n",
+     # kalama's SoC drivers (kernel-6.18/tapas_kalama.py)
+     "CONFIG_ARCH_KALAMA": "y",
+     "CONFIG_SM_GCC_KALAMA": "m",
+diff --git a/tree/configs/tapas_sm6225_overrides.bzl b/tree/configs/tapas_sm6225_overrides.bzl
+index 42a02c7..34cad2d 100644
+--- a/tree/configs/tapas_sm6225_overrides.bzl
++++ b/tree/configs/tapas_sm6225_overrides.bzl
+@@ -16,4 +16,6 @@ tapas_sm6225_overrides_config = {
+     "CONFIG_ARM_QCOM_CPUFREQ_HW": "m",
+     "CONFIG_QTI_BATTERY_CHARGER": "n",
+     "CONFIG_LEDS_QTI_FLASH": "m",
++    # SM6225 is Crypto 5: the 0xC000 optimized-BAM register map is Crypto 6 only
++    "CONFIG_QCE_OPTIMIZED_BAM": "n",
+ }
+diff --git a/tree/gen/autoconf_vendor.h b/tree/gen/autoconf_vendor.h
+index 581e4c7..39738ac 100644
+--- a/tree/gen/autoconf_vendor.h
++++ b/tree/gen/autoconf_vendor.h
+@@ -393,9 +393,6 @@
+ #ifndef CONFIG_PWM_QTI_LPG_MODULE
+ #define CONFIG_PWM_QTI_LPG_MODULE 1
+ #endif
+-#ifndef CONFIG_QCE_OPTIMIZED_BAM
+-#define CONFIG_QCE_OPTIMIZED_BAM 1
+-#endif
+ #ifndef CONFIG_QCOM_ADSP_SLEEPMON_MODULE
+ #define CONFIG_QCOM_ADSP_SLEEPMON_MODULE 1
+ #endif
+diff --git a/tree/gen/fragment.config b/tree/gen/fragment.config
+index 6be3106..1e9ed83 100644
+--- a/tree/gen/fragment.config
++++ b/tree/gen/fragment.config
+@@ -230,7 +230,7 @@ CONFIG_POWER_RESET_QCOM_DOWNLOAD_MODE_DEFAULT=y
+ CONFIG_POWER_RESET_QCOM_PON=m
+ CONFIG_POWER_RESET_QCOM_REBOOT_REASON=m
+ CONFIG_PWM_QTI_LPG=m
+-CONFIG_QCE_OPTIMIZED_BAM=y
++# CONFIG_QCE_OPTIMIZED_BAM is not set
+ CONFIG_QCOM_ADSP_SLEEPMON=m
+ CONFIG_QCOM_AOSS_QMP=m
+ CONFIG_QCOM_BAM_DMA=m

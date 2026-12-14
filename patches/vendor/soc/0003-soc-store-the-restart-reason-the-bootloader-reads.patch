@@ -1,0 +1,141 @@
+From 85db3f45a16c81e31107efaeb649002b20591841 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Sun, 13 Dec 2026 01:25:07 +0300
+Subject: soc: store the restart reason the bootloader reads
+
+"Reboot to bootloader" from Android, and the boot slot switch in the
+recovery's reboot menu, both leave the phone booting back into the system.
+Neither is a userspace bug: every one of those paths does exactly what
+Android's init does for a reboot with a target, which is to write the
+bootloader message in the misc partition and then call the reboot syscall
+with the target as the command. On this phone the misc command is ignored,
+and the kernel was not writing anything else the bootloader looks at.
+
+The vendor 5.15 kernel stored the reason twice: as the magic word in the
+IMEM restart_reason cell (now done in msm-poweroff.c) and as the restart
+reason field of the PMIC spare register, and it selected a warm reset
+whenever the reboot carried a command, because a hard reset clears the PMIC
+spare while a warm reset keeps it. The 6.18 tree does neither, and the
+vendor PMIC code that could do it sits behind
+
+	#if (LINUX_VERSION_CODE <= KERNEL_VERSION(6, 6, 0))
+
+The power-off half of those guards is already dropped for the shutdown fix;
+this adds the restart half: a reboot notifier on the system-reset PMIC that
+maps the reboot command to the PON reason (bootloader and fastboot to
+BOOTLOADER, recovery, rtc, both dm-verity reasons, keys clear), stores it
+and, when the command is non-empty, asks for a warm reset.
+
+The probe also reports the spare register it finds, so the value the
+bootloader acted on is visible in the log of the boot that follows.
+
+Verified: qpnp-power-on.o compiles with the AOSP clang the build uses.
+
+diff --git a/tree/drivers/input/misc/qpnp-power-on.c b/tree/drivers/input/misc/qpnp-power-on.c
+index a2bd47f..a721393 100755
+--- a/tree/drivers/input/misc/qpnp-power-on.c
++++ b/tree/drivers/input/misc/qpnp-power-on.c
+@@ -29,6 +29,7 @@
+ #include <linux/regulator/machine.h>
+ #include <linux/regulator/of_regulator.h>
+ #include <linux/reboot.h>
++#include <linux/string.h>
+ 
+ #define PMIC_VER_8941				0x01
+ #define PMIC_VERSION_REG			0x0105
+@@ -696,6 +697,72 @@ out:
+ }
+ EXPORT_SYMBOL_GPL(qpnp_pon_system_pwr_off);
+ 
++/*
++ * The bootloader reads the restart reason from the PMIC spare register, and
++ * that register only survives a reset the PMIC is prepared for: a warm reset
++ * keeps the PMIC (and the spare) alive, while a hard reset clears it. Store
++ * the reason and ask for a warm reset whenever the kernel is restarted with
++ * a command.
++ */
++static enum pon_restart_reason qpnp_pon_restart_reason(const char *cmd)
++{
++	if (!cmd)
++		return PON_RESTART_REASON_UNKNOWN;
++	if (!strcmp(cmd, "bootloader") || !strcmp(cmd, "fastboot"))
++		return PON_RESTART_REASON_BOOTLOADER;
++	if (!strcmp(cmd, "recovery"))
++		return PON_RESTART_REASON_RECOVERY;
++	if (!strcmp(cmd, "rtc"))
++		return PON_RESTART_REASON_RTC;
++	if (!strcmp(cmd, "dm-verity device corrupted"))
++		return PON_RESTART_REASON_DMVERITY_CORRUPTED;
++	if (!strcmp(cmd, "dm-verity enforcing"))
++		return PON_RESTART_REASON_DMVERITY_ENFORCE;
++	if (!strcmp(cmd, "keys clear"))
++		return PON_RESTART_REASON_KEYS_CLEAR;
++	return PON_RESTART_REASON_UNKNOWN;
++}
++
++static int qpnp_pon_restart_notify(struct notifier_block *nb,
++				   unsigned long event, void *data)
++{
++	const char *cmd = data;
++	struct qpnp_pon *pon = sys_reset_dev;
++	enum pon_restart_reason reason;
++	int rc;
++
++	if (event != SYS_RESTART || !pon || !pon->store_hard_reset_reason)
++		return NOTIFY_DONE;
++
++	reason = qpnp_pon_restart_reason(cmd);
++	if (reason != PON_RESTART_REASON_UNKNOWN) {
++		rc = qpnp_pon_set_restart_reason(reason);
++		if (rc)
++			dev_err(pon->dev,
++				"failed to store the restart reason %d, rc=%d\n",
++				reason, rc);
++	}
++
++	/* A command asks for something other than a plain reboot. */
++	if (cmd && cmd[0]) {
++		rc = qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET);
++		if (rc)
++			dev_err(pon->dev,
++				"failed to select the warm reset power-off type, rc=%d\n",
++				rc);
++	}
++
++	dev_info(pon->dev, "restart reason \"%s\": PMIC 0x%02x\n",
++		 cmd ? cmd : "(none)", reason);
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block qpnp_pon_restart_nb = {
++	.notifier_call = qpnp_pon_restart_notify,
++	.priority = 250,
++};
++
+ /*
+  * Select the power-off type before the AP is allowed to drop PS_HOLD.
+  *
+@@ -2437,6 +2504,22 @@ static int qpnp_pon_probe(struct platform_device *pdev)
+ 	if (sys_reset) {
+ 		sys_reset_dev = pon;
+ 
++		if (pon->store_hard_reset_reason) {
++			unsigned int spare = 0;
++
++			if (!qpnp_pon_read(pon, QPNP_PON_SOFT_RB_SPARE(pon),
++					   &spare))
++				dev_info(dev,
++					 "PMIC restart reason at boot: 0x%02x\n",
++					 spare);
++		}
++
++		rc = register_reboot_notifier(&qpnp_pon_restart_nb);
++		if (rc)
++			dev_err(dev,
++				"failed to register the restart notifier, rc=%d\n",
++				rc);
++
+ 		rc = devm_register_sys_off_handler(dev,
+ 						   SYS_OFF_MODE_POWER_OFF_PREPARE,
+ 						   SYS_OFF_PRIO_DEFAULT,
