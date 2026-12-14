@@ -1,0 +1,17 @@
+# Sources fetched and patched by build/fetch-sources.sh.
+/workspace/
+
+# Upstream clones reused by every workspace (build/lib/sourcecache.sh).
+/sources/
+
+# Build output. build/build.sh writes objects to out/ and the flashable
+# artifacts to out-release/.
+/out/
+/out-release/
+
+# Toolchain caches used by CI.
+/prebuilts/
+
+# Python caches from build/scripts.
+__pycache__/
+*.py[cod]
