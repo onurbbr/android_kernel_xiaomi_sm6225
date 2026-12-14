@@ -1,0 +1,28 @@
+# Feature groups applied on top of patches/kernel.
+#
+# <kind> <name>
+#   always   applied to every build
+#   root     a root implementation; --root picks one of them
+#   feature  applied only when named in --features
+#
+# The two root groups are two trees of the same driver: `kernelsu` is plain
+# upstream KernelSU-Next, `kernelsu-susfs` is the fork that carries the
+# kernel-side SUSFS glue. --root kernelsu-next resolves to the fork only when
+# `susfs` is selected, because SUSFS patches itself into the driver.
+#
+# Order matters: fragments merge in this order and patches apply in this
+# order. A group directory holds NNNN-*.patch (sorted), an optional
+# `fragment`, an optional `install/` tree and a README.md.
+always stock-config
+root kernelsu
+root kernelsu-susfs
+feature susfs
+feature bbg
+feature networking
+feature droidspaces
+feature usb-arsenal
+feature ntsync
+feature unicode-fix
+feature performance
+feature misc
+feature nomount
