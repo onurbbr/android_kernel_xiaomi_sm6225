@@ -1,0 +1,93 @@
+From 05dd047cb1d14fa17a5d44a346c6407ca5eee5f6 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Mon, 14 Dec 2026 22:03:09 +0300
+Subject: net: qrtr: keep a client from hanging when the lookup table
+ is full
+
+6.18 bounds the number of outstanding nameserver lookups to 64 to fix
+CVE-2026-46026 (a local client could flood NEW_LOOKUP over one socket).
+The bound itself is right, but the rejection path returns -ENOSPC without
+sending the empty NEW_SERVER notification that ends a listing, so a client
+already waiting in recvmsg never wakes up.
+
+This device reaches the limit during boot: the kernel log fills with
+"QRTR client node exceeds max lookup limit!", the sensors@2.1-service
+main thread sits in qrtr_recvmsg, sensorservice never registers, and
+system_server waits 82 s in a binder call to the sensor HAL until the
+watchdog kills it.
+
+Two changes, both keeping the table bounded:
+
+ - A lookup the same client already owns is answered again from the
+   existing entry instead of taking a second slot. QMI clients re-run the
+   same lookup on every reconnect, so this removes most of the pressure.
+ - When the table really is full the listing is still terminated with the
+   empty notification before returning -ENOSPC, so no client can block
+   forever on it.
+
+The cap is raised from 64 to 256 because this platform keeps one lookup
+per QMI service; the memory cost of the extra entries is negligible.
+
+diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
+index ea278dd..7620b1d 100644
+--- a/net/qrtr/ns.c
++++ b/net/qrtr/ns.c
+@@ -80,7 +80,11 @@ struct qrtr_node {
+ /* Max lookup limit is chosen based on the current platform requirements. If the
+  * requirement changes in the future, this value can be increased.
+  */
+-#define QRTR_NS_MAX_LOOKUPS 64
++/* 64 is the value the CVE-2026-46026 fix chose for the platforms it was
++ * written for. This one keeps a lookup for every QMI service in the system,
++ * so allow some headroom while staying bounded.
++ */
++#define QRTR_NS_MAX_LOOKUPS 256
+ 
+ /* Max nodes limit is chosen based on the current platform requirements.
+  * If the requirement changes in the future, this value can be increased.
+@@ -582,8 +586,45 @@ static int ctrl_cmd_new_lookup(struct sockaddr_qrtr *from,
+ 	if (from->sq_node != qrtr_ns.local_node)
+ 		return -EINVAL;
+ 
++	/* A client that repeats a lookup it already has must not consume a
++	 * second slot: answer it from the entry we keep and leave the count
++	 * alone. QMI clients re-look-up the same service on every reconnect.
++	 */
++	list_for_each_entry(lookup, &qrtr_ns.lookups, li) {
++		if (lookup->sq.sq_node != from->sq_node ||
++		    lookup->sq.sq_port != from->sq_port ||
++		    lookup->service != service ||
++		    lookup->instance != instance)
++			continue;
++
++		memset(&filter, 0, sizeof(filter));
++		filter.service = service;
++		filter.instance = instance;
++
++		xa_for_each(&nodes, node_idx, node) {
++			xa_for_each(&node->servers, srv_idx, srv) {
++				if (!server_match(srv, &filter))
++					continue;
++
++				lookup_notify(from, srv, true);
++			}
++		}
++
++		/* Empty notification, to indicate end of listing */
++		lookup_notify(from, NULL, true);
++
++		return 0;
++	}
++
+ 	if (qrtr_ns.lookup_count >= QRTR_NS_MAX_LOOKUPS) {
+ 		pr_err_ratelimited("QRTR client node exceeds max lookup limit!\n");
++
++		/* Closing the listing matters as much as refusing it: a client
++		 * that never receives the empty notification waits in recvmsg
++		 * forever, which is how a full table turned into a hung sensor
++		 * HAL and a system_server watchdog.
++		 */
++		lookup_notify(from, NULL, true);
+ 		return -ENOSPC;
+ 	}
+ 

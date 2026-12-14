@@ -1,0 +1,47 @@
+From 0eefcaef6ba8f8b12e9fedc5516bad281a677b79 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Mon, 14 Dec 2026 18:31:37 +0300
+Subject: serial: keep the console port from mapping its registers
+ twice
+
+qcom_geni_serial's console setup calls the port's request function again
+when the console is registered after probe. It re-mapped the registers,
+which leaks the previous mapping and, on the error path, left
+uport->membase holding an error pointer that the next access dereferenced.
+
+Return early when the mapping already exists and clear the pointer before
+returning the error.
+
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index 0807ca83d..8528d9f55 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -201,9 +201,16 @@ static int qcom_geni_serial_request_port(struct uart_port *uport)
+ 	struct platform_device *pdev = to_platform_device(uport->dev);
+ 	struct qcom_geni_serial_port *port = to_dev_port(uport);
+ 
++	if (uport->membase)
++		return 0;
++
+ 	uport->membase = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(uport->membase))
+-		return PTR_ERR(uport->membase);
++	if (IS_ERR(uport->membase)) {
++		int ret = PTR_ERR(uport->membase);
++
++		uport->membase = NULL;
++		return ret;
++	}
+ 	port->se.base = uport->membase;
+ 	return 0;
+ }
+@@ -1895,6 +1902,9 @@ static int qcom_geni_serial_resume(struct device *dev)
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
+ 
++	if (uart_console(uport) && !uart_console_registered(uport))
++		return 0;
++
+ 	ret = uart_resume_port(private_data->drv, uport);
+ 	if (uart_console(uport)) {
+ 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);

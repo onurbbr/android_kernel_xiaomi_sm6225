@@ -1,0 +1,85 @@
+From 99aec05328dfb780d841c0a98fbba00157447cc4 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:35 +0300
+Subject: init: put the built-in initramfs after the bootloader's
+ ramdisk
+
+The bootloader passes the device's own vendor_boot and init_boot
+ramdisks, which carry its fstab, its init and its recovery. Upstream
+unpacks the built-in initramfs first, so its files are the ones that
+survive a name collision, and on this device that means the built-in
+contents overwrite the vendor ones.
+
+Unpack the bootloader's ramdisks first and the built-in one after, so
+the built-in image adds to them instead of replacing them.
+
+Kconfig.gki also selects the DRM display helpers that the vendor display
+modules expect to find built in.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ init/Kconfig.gki |  5 +++++
+ init/initramfs.c | 22 +++++++++++++++++-----
+ 2 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/init/Kconfig.gki b/init/Kconfig.gki
+index 07ca068a1..e8327f743 100644
+--- a/init/Kconfig.gki
++++ b/init/Kconfig.gki
+@@ -7,6 +7,11 @@ config GKI_HIDDEN_DRM_CONFIGS
+ 	select DRM_PRIVACY_SCREEN if (X86)
+ 	select DRM_TTM if (HAS_IOMEM && DRM)
+ 	select DRM_CLIENT if (DRM)
++	select DRM_DISPLAY_HELPER if (DRM)
++	select DRM_DISPLAY_DP_HELPER if (DRM)
++	select DRM_DISPLAY_HDCP_HELPER if (DRM)
++	select DRM_DISPLAY_HDMI_HELPER if (DRM)
++	select DRM_BRIDGE_CONNECTOR if (DRM)
+ 	select HMM_MIRROR if (DRM)
+ 	select VIDEOMODE_HELPERS
+ 	select WANT_DEV_COREDUMP
+diff --git a/init/initramfs.c b/init/initramfs.c
+index 6ddbfb17f..aa0f1459d 100644
+--- a/init/initramfs.c
++++ b/init/initramfs.c
+@@ -717,13 +717,20 @@ static void __init populate_initrd_image(char *err)
+ 
+ static void __init do_populate_rootfs(void *unused, async_cookie_t cookie)
+ {
+-	/* Load the built in initramfs */
+-	char *err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
+-	if (err)
+-		panic_show_mem("%s", err); /* Failed to decompress INTERNAL initramfs */
++	char *err;
+ 
+-	if (!initrd_start || IS_ENABLED(CONFIG_INITRAMFS_FORCE))
++	/*
++	 * initramfs_last: the built-in initramfs goes on after the ramdisk the bootloader passes
++	 * (the device's own vendor_boot and init_boot: its fstab, its init, its recovery), so that
++	 * what it carries -- our modules and their lists -- wins where both have a file. With no
++	 * ramdisk passed, or with INITRAMFS_FORCE, it is the only one.
++	 */
++	if (!initrd_start || IS_ENABLED(CONFIG_INITRAMFS_FORCE)) {
++		err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
++		if (err)
++			panic_show_mem("%s", err); /* Failed to decompress INTERNAL initramfs */
+ 		goto done;
++	}
+ 
+ 	if (IS_ENABLED(CONFIG_BLK_DEV_RAM))
+ 		printk(KERN_INFO "Trying to unpack rootfs image as initramfs...\n");
+@@ -739,6 +746,11 @@ static void __init do_populate_rootfs(void *unused, async_cookie_t cookie)
+ #endif
+ 	}
+ 
++	/* initramfs_last: and the built-in one over it */
++	err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
++	if (err)
++		panic_show_mem("%s", err); /* Failed to decompress INTERNAL initramfs */
++
+ done:
+ 	security_initramfs_populated();
+ 
+-- 
+2.56.1
+

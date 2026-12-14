@@ -1,0 +1,78 @@
+From cb42059bdc4cddc761e0feb72e854e1dbe79f435 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Wed, 9 Dec 2026 12:23:25 +0300
+Subject: fscrypt: accept the HW-wrapped keys legacy vold inserts
+
+Android 13-15 vold fills fscrypt_provisioning_key_payload with the key
+descriptor and zeroes the second u32, which in this kernel is the flags
+field. A hardware-wrapped key therefore arrives with flags 0 and a payload
+larger than FSCRYPT_MAX_RAW_KEY_SIZE, and the size check rejects a key the
+device had accepted before.
+
+Treat that shape as what it is: an identifier-policy key whose raw size is
+valid only for a wrapped key is marked HW-wrapped before the size check.
+The payload is copied, so the inferred flag is what the key keeps.
+
+Vendors affected are the ones whose vold writes the legacy layout; a vold
+that sets the flag explicitly is unaffected because the inference only runs
+when flags is 0.
+
+Signed-off-by: onurbbr <onurbbr@users.noreply.github.com>
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/fs/crypto/keyring.c b/fs/crypto/keyring.c
+index 37ed356c5..cf120682f 100644
+--- a/fs/crypto/keyring.c
++++ b/fs/crypto/keyring.c
+@@ -596,14 +596,13 @@ static inline bool fscrypt_valid_key_size(size_t size, u32 add_key_flags)
+ static int fscrypt_provisioning_key_preparse(struct key_preparsed_payload *prep)
+ {
+ 	const struct fscrypt_provisioning_key_payload *payload = prep->data;
++	struct fscrypt_provisioning_key_payload *dup;
++	size_t raw_size;
++	u32 flags;
+ 
+ 	if (prep->datalen < sizeof(*payload))
+ 		return -EINVAL;
+ 
+-	if (!fscrypt_valid_key_size(prep->datalen - sizeof(*payload),
+-				    payload->flags))
+-		return -EINVAL;
+-
+ 	if (payload->type != FSCRYPT_KEY_SPEC_TYPE_DESCRIPTOR &&
+ 	    payload->type != FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER)
+ 		return -EINVAL;
+@@ -611,10 +610,28 @@ static int fscrypt_provisioning_key_preparse(struct key_preparsed_payload *prep)
+ 	if (payload->flags & ~FSCRYPT_ADD_KEY_FLAG_HW_WRAPPED)
+ 		return -EINVAL;
+ 
+-	prep->payload.data[0] = kmemdup(payload, prep->datalen, GFP_KERNEL);
+-	if (!prep->payload.data[0])
++	raw_size = prep->datalen - sizeof(*payload);
++	flags = payload->flags;
++
++	/*
++	 * Legacy Android 13-15 vold zeroes the second u32 (__reserved) of
++	 * fscrypt_provisioning_key_payload when inserting HW-wrapped keys.
++	 */
++	if (flags == 0 &&
++	    payload->type == FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER &&
++	    raw_size > FSCRYPT_MAX_RAW_KEY_SIZE &&
++	    fscrypt_valid_key_size(raw_size, FSCRYPT_ADD_KEY_FLAG_HW_WRAPPED))
++		flags = FSCRYPT_ADD_KEY_FLAG_HW_WRAPPED;
++
++	if (!fscrypt_valid_key_size(raw_size, flags))
++		return -EINVAL;
++
++	dup = kmemdup(payload, prep->datalen, GFP_KERNEL);
++	if (!dup)
+ 		return -ENOMEM;
+ 
++	dup->flags = flags;
++	prep->payload.data[0] = dup;
+ 	prep->quotalen = prep->datalen;
+ 	return 0;
+ }
+-- 
+2.56.1
+

@@ -1,0 +1,50 @@
+From fc0277c8b52189c76624c02d70796d32499e1280 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:37 +0300
+Subject: ASoC: soc-utils: set dummy hwparams only when no DMA
+ component did
+
+snd_dummy_dma_hwparams() is the fallback for substreams nothing else
+prepared. The upstream check walks the runtime's components looking for
+the dummy platform, which by construction is always among them, so it
+returns without doing anything and a substream with no hwparams is left
+with none.
+
+Test what actually matters: whether runtime->hw has been populated. If
+it has not and the link is a front end, apply the dummy parameters.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ sound/soc/soc-utils.c | 13 +++----------
+ 1 file changed, 3 insertions(+), 10 deletions(-)
+
+diff --git a/sound/soc/soc-utils.c b/sound/soc/soc-utils.c
+index 9cb7567e2..ed3f880c4 100644
+--- a/sound/soc/soc-utils.c
++++ b/sound/soc/soc-utils.c
+@@ -144,19 +144,12 @@ static int dummy_dma_open(struct snd_soc_component *component,
+ 			  struct snd_pcm_substream *substream)
+ {
+ 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+-	int i;
+ 
+ 	/*
+-	 * If there are other components associated with rtd, we shouldn't
+-	 * override their hwparams
++	 * Only set dummy hwparams when no real DMA component has already populated
++	 * runtime->hw (upstream loop matched dummy_platform itself and bailed early).
+ 	 */
+-	for_each_rtd_components(rtd, i, component) {
+-		if (component->driver == &dummy_platform)
+-			return 0;
+-	}
+-
+-	/* BE's dont need dummy params */
+-	if (!rtd->dai_link->no_pcm)
++	if (!rtd->dai_link->no_pcm && !substream->runtime->hw.buffer_bytes_max)
+ 		snd_soc_set_runtime_hwparams(substream, &dummy_dma_hardware);
+ 
+ 	return 0;
+-- 
+2.56.1
+

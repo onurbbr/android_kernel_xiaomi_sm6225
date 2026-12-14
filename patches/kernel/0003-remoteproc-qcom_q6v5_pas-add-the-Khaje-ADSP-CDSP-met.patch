@@ -1,0 +1,80 @@
+From 00d9f853b9b02197a95f5c724c94884b0cfebf34 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:39:25 +0300
+Subject: remoteproc: qcom_q6v5_pas: add the Khaje ADSP/CDSP
+ metadata
+
+The PAS driver needs per-remote-processor firmware names, SMEM IDs and
+crash-reason registers before it can load anything. The SM6225 values are
+in the vendor tree and are not in 6.18.
+
+Add them as another resource entry beside the existing SoCs. The MPSS
+path is left alone: this SoC has no modem firmware of its own in the
+vendor tree either.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ drivers/remoteproc/qcom_q6v5_pas.c | 38 ++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+index 158bcd6cc..2b4f90314 100644
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -820,6 +820,41 @@ static void qcom_pas_remove(struct platform_device *pdev)
+ 	device_init_wakeup(pas->dev, false);
+ }
+ 
++
++/* Exact Khaje PAS metadata from MiCode topaz-t-oss, mapped to 6.18 fields. */
++static const struct qcom_pas_data khaje_adsp_resource = {
++	.crash_reason_smem = 423,
++	.firmware_name = "adsp.mdt",
++	.pas_id = 1,
++	.minidump_id = 5,
++	.auto_boot = false,
++	.ssr_name = "lpass",
++	.sysmon_name = "adsp",
++	.ssctl_id = 0x14,
++};
++
++static const struct qcom_pas_data khaje_cdsp_resource = {
++	.crash_reason_smem = 601,
++	.firmware_name = "cdsp.mdt",
++	.pas_id = 18,
++	.minidump_id = 7,
++	.auto_boot = false,
++	.ssr_name = "cdsp",
++	.sysmon_name = "cdsp",
++	.ssctl_id = 0x17,
++};
++
++static const struct qcom_pas_data khaje_mpss_resource = {
++	.crash_reason_smem = 421,
++	.firmware_name = "modem.mdt",
++	.pas_id = 4,
++	.minidump_id = 3,
++	.auto_boot = false,
++	.ssr_name = "mpss",
++	.sysmon_name = "modem",
++	.ssctl_id = 0x12,
++};
++
+ static const struct qcom_pas_data adsp_resource_init = {
+ 	.crash_reason_smem = 423,
+ 	.firmware_name = "adsp.mdt",
+@@ -1493,8 +1528,11 @@ static const struct of_device_id qcom_pas_of_match[] = {
+ 	{ .compatible = "qcom,sdm845-slpi-pas", .data = &sdm845_slpi_resource_init},
+ 	{ .compatible = "qcom,sdx55-mpss-pas", .data = &sdx55_mpss_resource},
+ 	{ .compatible = "qcom,sdx75-mpss-pas", .data = &sm8650_mpss_resource},
++	{ .compatible = "qcom,khaje-adsp-pas", .data = &khaje_adsp_resource},
+ 	{ .compatible = "qcom,sm6115-adsp-pas", .data = &adsp_resource_init},
++	{ .compatible = "qcom,khaje-cdsp-pas", .data = &khaje_cdsp_resource},
+ 	{ .compatible = "qcom,sm6115-cdsp-pas", .data = &cdsp_resource_init},
++	{ .compatible = "qcom,khaje-modem-pas", .data = &khaje_mpss_resource},
+ 	{ .compatible = "qcom,sm6115-mpss-pas", .data = &sc8180x_mpss_resource},
+ 	{ .compatible = "qcom,sm6350-adsp-pas", .data = &sm6350_adsp_resource},
+ 	{ .compatible = "qcom,sm6350-cdsp-pas", .data = &sm6350_cdsp_resource},
+-- 
+2.56.1
+

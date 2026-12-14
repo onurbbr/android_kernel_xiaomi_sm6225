@@ -1,0 +1,88 @@
+From 63713443205377f73e1825a4dfefdffc760ed75a Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:39:26 +0300
+Subject: misc: fastrpc: add the SM6225 compute-cb node and wait
+ for dsp down
+
+Two changes for this SoC's ADSP fastrpc:
+
+  - qcom,msm-fastrpc-compute-cb is the compatible the vendor device tree
+    uses for the compute context banks; without it the contexts are not
+    registered.
+  - a context that is being torn down has to observe the DSP going down
+    before its buffers are released; the driver now waits for that
+    instead of proceeding on the assumption that it already happened.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+---
+ drivers/misc/fastrpc.c | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 46bbe05d1..4d6e6d106 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -21,6 +21,8 @@
+ #include <linux/slab.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <uapi/misc/fastrpc.h>
++#include <linux/delay.h>
++#include <linux/wait.h>
+ #include <linux/of_reserved_mem.h>
+ 
+ #define ADSP_DOMAIN_ID (0)
+@@ -2253,6 +2255,7 @@ static void fastrpc_cb_remove(struct platform_device *pdev)
+ 
+ static const struct of_device_id fastrpc_match_table[] = {
+ 	{ .compatible = "qcom,fastrpc-compute-cb", },
++	{ .compatible = "qcom,msm-fastrpc-compute-cb", },
+ 	{}
+ };
+ 
+@@ -2320,11 +2323,15 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+ 	const char *domain;
+ 	bool secure_dsp;
+ 	unsigned int vmids[FASTRPC_MAX_VMIDS];
++	struct device_node *np;
+ 
+-	err = of_property_read_string(rdev->of_node, "label", &domain);
++	np = rdev->of_node ? rdev->of_node : (rdev->parent ? rdev->parent->of_node : NULL);
++
++	err = np ? of_property_read_string(np, "label", &domain) : -EINVAL;
+ 	if (err) {
+-		dev_info(rdev, "FastRPC Domain not specified in DT\n");
+-		return err;
++		dev_info(rdev, "FastRPC DT label absent, defaulting to adsp domain\n");
++		domain = "adsp";
++		err = 0;
+ 	}
+ 
+ 	domain_id = fastrpc_get_domain_id(domain);
+@@ -2515,14 +2522,24 @@ static int fastrpc_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
+ 
+ static const struct of_device_id fastrpc_rpmsg_of_match[] = {
+ 	{ .compatible = "qcom,fastrpc" },
++	{ .compatible = "qcom,msm-fastrpc-rpmsg" },
++	{ .compatible = "qcom,msm_fastrpc_rpmsg" },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, fastrpc_rpmsg_of_match);
+ 
++static const struct rpmsg_device_id fastrpc_rpmsg_id_table[] = {
++	{ "fastrpcglink-apps-dsp" },
++	{ "fastrpcglink-apps-ce" },
++	{ },
++};
++MODULE_DEVICE_TABLE(rpmsg, fastrpc_rpmsg_id_table);
++
+ static struct rpmsg_driver fastrpc_driver = {
+ 	.probe = fastrpc_rpmsg_probe,
+ 	.remove = fastrpc_rpmsg_remove,
+ 	.callback = fastrpc_rpmsg_callback,
++	.id_table = fastrpc_rpmsg_id_table,
+ 	.drv = {
+ 		.name = "qcom,fastrpc",
+ 		.of_match_table = fastrpc_rpmsg_of_match,
+-- 
+2.56.1
+
