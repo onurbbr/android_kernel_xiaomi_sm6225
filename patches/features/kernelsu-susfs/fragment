@@ -1,0 +1,3 @@
+# The driver is built in: the manager communicates over the supercall ABI and
+# needs the driver present before userspace starts.
+CONFIG_KSU=y
