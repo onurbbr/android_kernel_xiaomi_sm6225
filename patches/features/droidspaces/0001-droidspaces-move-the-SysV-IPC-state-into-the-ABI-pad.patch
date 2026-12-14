@@ -1,0 +1,56 @@
+From 06ab288b1f46eece2c6e70df5bb7cace2f2321ed Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 23:23:05 +0300
+Subject: droidspaces: move the SysV IPC state into the ABI padding
+
+CONFIG_SYSVIPC and CONFIG_POSIX_MQUEUE add fields to struct task_struct,
+which moves every field after them and changes the CRC of symbols the
+vendor modules were built against; the device then boots with modules that
+refuse to load.
+
+DroidSpaces needs those options to run systemd containers, so the two SysV
+IPC unions are placed in the padding next to rt_priority, where the layout
+already reserves the space, and the original members are removed. No offset
+changes.
+
+Taken from ravindu644/Droidspaces-OSS, kernel-patches/GKI/kernel-6.12/
+001.GKI-6.12-or-above-fix_sysvipc_kabi.patch, GPL-3.0.
+
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index 7feb7dde6..5b7955e07 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -891,6 +891,17 @@ struct task_struct {
+ 	int				normal_prio;
+ 	unsigned int			rt_priority;
+ 
++#ifdef CONFIG_SYSVIPC
++	union {
++		char __kabi_ignored_0;
++		struct sysv_sem			sysvsem;
++	}__attribute__((packed));
++	union {
++		char __kabi_ignored_1;
++		struct sysv_shm			sysvshm;
++	}__attribute__((packed));
++#endif
++
+ 	struct sched_entity		se;
+ 	struct sched_rt_entity		rt;
+ 	struct sched_dl_entity		dl;
+@@ -1206,8 +1217,10 @@ struct task_struct {
+ 	struct nameidata		*nameidata;
+ 
+ #ifdef CONFIG_SYSVIPC
+-	struct sysv_sem			sysvsem;
+-	struct sysv_shm			sysvshm;
++	/*
++	 * sysvsem and sysvshm live in the packed unions next to rt_priority;
++	 * that position is part of the layout vendor modules link against.
++	 */
+ #endif
+ #ifdef CONFIG_DETECT_HUNG_TASK
+ 	unsigned long			last_switch_count;
+-- 
+2.56.1
+

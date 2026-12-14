@@ -1,0 +1,14 @@
+# Kernel options DroidSpaces needs to run systemd containers. Every option
+# here is kABI-safe only because the accompanying patch moves the SysV IPC
+# state into the padding of struct task_struct.
+CONFIG_SYSVIPC=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_IPC_NS=y
+CONFIG_PID_NS=y
+CONFIG_DEVTMPFS=y
+CONFIG_USER_NS=y
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_IP6_NF_NAT=y
+CONFIG_IP6_NF_TARGET_MASQUERADE=y
+CONFIG_MACVLAN=y
+CONFIG_NETFILTER_XT_MATCH_RECENT=y
