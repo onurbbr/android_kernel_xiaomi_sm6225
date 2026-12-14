@@ -1,0 +1,35 @@
+From 7576564ed959ecf7a34d821258b2cbabdff89349 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 22:51:13 +0300
+Subject: arm64: prefetch the source in the copy routines
+
+copy_template.S reads 64 bytes per iteration but never tells the
+prefetcher what is coming. Two prfm hints, one for the leading copy and one
+inside the loop, let the line already be in L1 when it is read.
+
+Prefetching past the end of a buffer cannot fault, so the hint is safe for
+copies shorter than one cache line.
+
+diff --git a/arch/arm64/lib/copy_template.S b/arch/arm64/lib/copy_template.S
+index 7f2f5a0e2..2caa3da9a 100644
+--- a/arch/arm64/lib/copy_template.S
++++ b/arch/arm64/lib/copy_template.S
+@@ -39,6 +39,7 @@ C_h	.req	x12
+ D_l	.req	x13
+ D_h	.req	x14
+ 
++	prfm    pldl1strm, [src, #(1*L1_CACHE_BYTES)]
+ 	mov	dst, dstin
+ 
+ #ifdef CONFIG_AS_HAS_MOPS
+@@ -179,6 +180,7 @@ alternative_else_nop_endif
+ 	ldp1	C_l, C_h, src, #16
+ 	stp1	D_l, D_h, dst, #16
+ 	ldp1	D_l, D_h, src, #16
++	prfm    pldl1strm, [src, #(4*L1_CACHE_BYTES)]
+ 	subs	count, count, #64
+ 	b.ge	1b
+ 	stp1	A_l, A_h, dst, #16
+-- 
+2.56.1
+

@@ -1,0 +1,26 @@
+From c2eace4f31cef061289503a9b79ba16ed2d556a8 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 22:51:15 +0300
+Subject: fs: require struct file to be 8-byte aligned
+
+struct file is declared aligned(4) with the note that something weird
+might think 2 is enough. Its first members are pointers, so on a 64-bit
+kernel nothing changes; the annotation now says what the layout actually
+is.
+
+diff --git a/include/linux/fs.h b/include/linux/fs.h
+index 916ea649d..4e45e3b97 100644
+--- a/include/linux/fs.h
++++ b/include/linux/fs.h
+@@ -1252,7 +1252,7 @@ struct file {
+ 	ANDROID_KABI_RESERVE(1);
+ 	ANDROID_KABI_RESERVE(2);
+ } __randomize_layout
+-  __attribute__((aligned(4)));	/* lest something weird decides that 2 is OK */
++  __attribute__((aligned(8)));
+ 
+ struct file_handle {
+ 	__u32 handle_bytes;
+-- 
+2.56.1
+

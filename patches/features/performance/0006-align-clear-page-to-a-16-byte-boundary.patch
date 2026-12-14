@@ -1,0 +1,23 @@
+From a856a4179c3d55a872203b3167395e3e785f4df4 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 22:51:14 +0300
+Subject: arm64: align clear_page to a 16-byte boundary
+
+clear_page is a hot entry point; aligning it to 16 bytes keeps the DC ZVA
+loop from straddling fetch boundaries.
+
+diff --git a/arch/arm64/lib/clear_page.S b/arch/arm64/lib/clear_page.S
+index bd6f7d5eb..981fc7213 100644
+--- a/arch/arm64/lib/clear_page.S
++++ b/arch/arm64/lib/clear_page.S
+@@ -14,6 +14,7 @@
+  * Parameters:
+  *	x0 - dest
+  */
++	.p2align 4
+ SYM_FUNC_START(__pi_clear_page)
+ #ifdef CONFIG_AS_HAS_MOPS
+ 	.arch_extension mops
+-- 
+2.56.1
+
