@@ -1,0 +1,314 @@
+From: Onur Büber <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 15:36:57 +0300
+Subject: net: rmnet: import the khaje datarmnet core
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path
+vendor/qcom/opensource/datarmnet
+
+This patch records the local state of datarmnet: the 9 files that differ
+from the upstream checkout. It carries the 6.18 API adaptation of the
+vendor code and the removal of the OPPO-only feature blocks this board
+does not build; no file outside the listed diff is touched.
+
+diff --git a/tree/core/dfc.h b/tree/core/dfc.h
+index 5f9448e..af0a69b 100755
+--- a/tree/core/dfc.h
++++ b/tree/core/dfc.h
+@@ -49,7 +49,7 @@ TRACE_EVENT(dfc_qmi_tc,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, name);
++		__assign_str(dev_name);
+ 		__entry->txq = txq;
+ 		__entry->enable = enable;
+ 	),
+@@ -112,7 +112,7 @@ TRACE_EVENT(dfc_flow_check,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, name)
++		__assign_str(dev_name);
+ 		__entry->bearer_id = bearer_id;
+ 		__entry->len = len;
+ 		__entry->mark = mark;
+@@ -141,7 +141,7 @@ TRACE_EVENT(dfc_flow_info,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, name)
++		__assign_str(dev_name);
+ 		__entry->bid = bearer_id;
+ 		__entry->fid = flow_id;
+ 		__entry->ip = ip_type;
+@@ -346,7 +346,7 @@ TRACE_EVENT(dfc_ll_switch,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(cmd_str, cmd)
++		__assign_str(cmd_str);
+ 		__entry->type = type;
+ 		__entry->num_bearer = num_bearer;
+ 		memcpy(__get_dynamic_array(bearers), bearers, num_bearer);
+diff --git a/tree/core/qmi_rmnet.c b/tree/core/qmi_rmnet.c
+index 786e8c7..df01694 100755
+--- a/tree/core/qmi_rmnet.c
++++ b/tree/core/qmi_rmnet.c
+@@ -292,7 +292,7 @@ void qmi_rmnet_watchdog_remove(struct rmnet_bearer_map *bearer)
+ 	if (!bearer->watchdog_started)
+ 		return;
+ 
+-	del_timer(&bearer->watchdog);
++	timer_delete(&bearer->watchdog);
+ 	bearer->watchdog_started = false;
+ 
+ 	trace_dfc_watchdog(bearer->qos->mux_id, bearer->bearer_id, 0);
+@@ -306,9 +306,9 @@ static void qmi_rmnet_bearer_clean(struct qos_info *qos)
+ {
+ 	if (qos->removed_bearer) {
+ 		qos->removed_bearer->watchdog_quit = true;
+-		del_timer_sync(&qos->removed_bearer->watchdog);
++		timer_delete_sync(&qos->removed_bearer->watchdog);
+ 		qos->removed_bearer->ch_switch.timer_quit = true;
+-		del_timer_sync(&qos->removed_bearer->ch_switch.guard_timer);
++		timer_delete_sync(&qos->removed_bearer->ch_switch.guard_timer);
+ 		kfree(qos->removed_bearer);
+ 		qos->removed_bearer = NULL;
+ 	}
+@@ -1126,9 +1126,9 @@ void qmi_rmnet_qos_exit_pre(void *qos)
+ 
+ 	list_for_each_entry(bearer, &qosi->bearer_head, list) {
+ 		bearer->watchdog_quit = true;
+-		del_timer_sync(&bearer->watchdog);
++		timer_delete_sync(&bearer->watchdog);
+ 		bearer->ch_switch.timer_quit = true;
+-		del_timer_sync(&bearer->ch_switch.guard_timer);
++		timer_delete_sync(&bearer->ch_switch.guard_timer);
+ 	}
+ 
+ 	list_add(&qosi->list, &qos_cleanup_list);
+diff --git a/tree/core/rmnet_config.c b/tree/core/rmnet_config.c
+index abcbe99..3b871cd 100644
+--- a/tree/core/rmnet_config.c
++++ b/tree/core/rmnet_config.c
+@@ -184,10 +184,14 @@ static void rmnet_unregister_bridge(struct net_device *dev,
+ 	}
+ }
+ 
+-static int rmnet_newlink(struct net *src_net, struct net_device *dev,
+-			 struct nlattr *tb[], struct nlattr *data[],
++static int rmnet_newlink(struct net_device *dev,
++			 struct rtnl_newlink_params *params,
+ 			 struct netlink_ext_ack *extack)
+ {
++	/* tapas: one struct since 6.14 (struct rtnl_newlink_params) */
++	struct net *src_net = params->src_net;
++	struct nlattr **tb = params->tb;
++	struct nlattr **data = params->data;
+ 	struct net_device *real_dev;
+ 	int mode = RMNET_EPMODE_VND;
+ 	struct rmnet_endpoint *ep;
+diff --git a/tree/core/rmnet_ctl_ipa.c b/tree/core/rmnet_ctl_ipa.c
+index 39eb76a..8ca4f3e 100644
+--- a/tree/core/rmnet_ctl_ipa.c
++++ b/tree/core/rmnet_ctl_ipa.c
+@@ -7,7 +7,14 @@
+ 
+ #include <linux/module.h>
+ #include <linux/skbuff.h>
++#ifdef CONFIG_ARCH_KHAJE
++static inline int ipa_register_ipa_ready_cb(void (*cb)(void *), void *data) { return -ENODEV; }
++static inline int ipa_register_rmnet_ctl_cb(void *a, void *b, void *c, void *d, void *e, void *f) { return -ENODEV; }
++static inline void ipa_unregister_rmnet_ctl_cb(void) {}
++static inline int ipa_rmnet_ctl_xmit(struct sk_buff *skb) { return -ENODEV; }
++#else
+ #include <linux/ipa.h>
++#endif
+ #include "rmnet_ctl.h"
+ #include "rmnet_ctl_client.h"
+ 
+diff --git a/tree/core/rmnet_handlers.c b/tree/core/rmnet_handlers.c
+index c00192f..e5700f7 100755
+--- a/tree/core/rmnet_handlers.c
++++ b/tree/core/rmnet_handlers.c
+@@ -445,7 +445,7 @@ rx_handler_result_t rmnet_rx_handler(struct sk_buff **pskb)
+ 	dev = skb->dev;
+ 	port = rmnet_get_port(dev);
+ 	if (unlikely(!port)) {
+-		atomic_long_inc(&skb->dev->rx_nohandler);
++		dev_core_stats_rx_nohandler_inc(skb->dev);
+ 		kfree_skb(skb);
+ 		goto done;
+ 	}
+diff --git a/tree/core/rmnet_ll_ipa.c b/tree/core/rmnet_ll_ipa.c
+index 31dfb73..0b5e291 100644
+--- a/tree/core/rmnet_ll_ipa.c
++++ b/tree/core/rmnet_ll_ipa.c
+@@ -15,7 +15,7 @@
+ 
+ #include <linux/netdevice.h>
+ #include <linux/skbuff.h>
+-#if !defined(__arch_um__)
++#if !defined(__arch_um__) && !defined(CONFIG_ARCH_KHAJE)
+ 	#include <linux/ipa.h>
+ #endif /* !defined(__arch_um__) */
+ #include <linux/if_ether.h>
+@@ -29,7 +29,7 @@
+ 
+ #define MAX_Q_LEN 1000
+ 
+-#if !defined(__arch_um__)
++#if !defined(__arch_um__) && !defined(CONFIG_ARCH_KHAJE)
+ static struct rmnet_ll_endpoint *rmnet_ll_ipa_ep;
+ static struct sk_buff_head tx_pending_list;
+ extern spinlock_t rmnet_ll_tx_lock;
+diff --git a/tree/core/rmnet_ll_qmap.c b/tree/core/rmnet_ll_qmap.c
+index ed4ed6a..5fd5bf4 100644
+--- a/tree/core/rmnet_ll_qmap.c
++++ b/tree/core/rmnet_ll_qmap.c
+@@ -60,7 +60,7 @@ struct qmap_ll_switch {
+ 	u8			reserved;
+ 	u8			request_type;
+ 	u8			num_bearers;
+-	struct qmap_ll_bearer	bearer[0];
++	struct qmap_ll_bearer	bearer[];
+ } __aligned(1);
+ 
+ struct qmap_ll_switch_resp {
+@@ -68,7 +68,7 @@ struct qmap_ll_switch_resp {
+ 	u8			cmd_ver;
+ 	u8			reserved[2];
+ 	u8			num_bearers;
+-	struct qmap_ll_bearer	bearer[0];
++	struct qmap_ll_bearer	bearer[];
+ } __aligned(1);
+ 
+ struct qmap_ll_switch_status {
+@@ -76,7 +76,7 @@ struct qmap_ll_switch_status {
+ 	u8			cmd_ver;
+ 	u8			reserved[2];
+ 	u8			num_bearers;
+-	struct qmap_ll_bearer	bearer[0];
++	struct qmap_ll_bearer	bearer[];
+ } __aligned(1);
+ 
+ /*
+@@ -207,7 +207,7 @@ static void ll_switch_complete(struct rmnet_bearer_map *bearer, u8 status)
+ 	} else {
+ 		/* Success or permanent failure */
+ 		bearer->ch_switch.timer_quit = true;
+-		del_timer(&bearer->ch_switch.guard_timer);
++		timer_delete(&bearer->ch_switch.guard_timer);
+ 		bearer->ch_switch.state = CH_SWITCH_NONE;
+ 		bearer->ch_switch.retry_left = 0;
+ 		ll_send_nl_ack(bearer);
+diff --git a/tree/core/rmnet_map_data.c b/tree/core/rmnet_map_data.c
+index b10be9e..6662c25 100644
+--- a/tree/core/rmnet_map_data.c
++++ b/tree/core/rmnet_map_data.c
+@@ -384,8 +384,8 @@ struct sk_buff *rmnet_map_deaggregate(struct sk_buff *skb,
+ 		if (!skbn)
+ 			return NULL;
+ 
+-		skb_append_pagefrags(skbn, page, frag0->bv_offset,
+-				     packet_len);
++		skb_append_pagefrags(skbn, page, skb_frag_off(frag0),
++				     packet_len, MAX_SKB_FRAGS);
+ 		skbn->data_len += packet_len;
+ 		skbn->len += packet_len;
+ 	} else {
+@@ -675,10 +675,10 @@ static void rmnet_map_nonlinear_copy(struct sk_buff *coal_skb,
+ 		struct page *page = skb_frag_page(frag0);
+ 
+ 		skb_append_pagefrags(dest, page,
+-				     frag0->bv_offset + coal_meta->ip_len +
++				     skb_frag_off(frag0) + coal_meta->ip_len +
+ 				     coal_meta->trans_len +
+ 				     coal_meta->data_offset,
+-				     copy_len);
++				     copy_len, MAX_SKB_FRAGS);
+ 		dest->data_len += copy_len;
+ 		dest->len += copy_len;
+ 	} else {
+@@ -1580,9 +1580,7 @@ void rmnet_map_tx_aggregate_init(struct rmnet_port *port)
+ 
+ 		spin_lock_init(&state->agg_lock);
+ 		INIT_LIST_HEAD(&state->agg_list);
+-		hrtimer_init(&state->hrtimer, CLOCK_MONOTONIC,
+-			     HRTIMER_MODE_REL);
+-		state->hrtimer.function = rmnet_map_flush_tx_packet_queue;
++		hrtimer_setup(&state->hrtimer, rmnet_map_flush_tx_packet_queue, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 		INIT_WORK(&state->agg_wq, rmnet_map_flush_tx_packet_work);
+ 		state->stats = &port->stats.agg;
+ 
+diff --git a/tree/core/rmnet_trace.h b/tree/core/rmnet_trace.h
+index 58648a1..ac28c00 100644
+--- a/tree/core/rmnet_trace.h
++++ b/tree/core/rmnet_trace.h
+@@ -17,7 +17,7 @@
+ 	#if defined(__arch_um__)
+ 		#define TRACE_INCLUDE_PATH ../../../../datarmnet/core
+ 	#else
+-		#define TRACE_INCLUDE_PATH ../../../../vendor/qcom/opensource/datarmnet/core
++		#define TRACE_INCLUDE_PATH .
+ 	#endif /* defined(__arch_um__) */
+ #endif /* endif LINUX_VERSION_CODE < KERNEL_VERSION(5,5,0) */
+ 
+@@ -44,7 +44,7 @@ TRACE_EVENT(rmnet_xmit_skb,
+ 	),
+ 
+ 	TP_fast_assign(
+-		__assign_str(dev_name, skb->dev->name);
++		__assign_str(dev_name);
+ 		__entry->len = skb->len;
+ 	),
+ 
+@@ -143,8 +143,8 @@ TRACE_EVENT(print_skb_gso,
+ 		__entry->dest = dest;
+ 		__entry->ip_proto = ip_proto;
+ 		__entry->xport_proto = xport_proto;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 	),
+ 
+ 	TP_printk("GSO: skbaddr=%pK, len=%d, data_len=%d, [%s][%s] src=%s %u dest=%s %u",
+@@ -178,8 +178,8 @@ DECLARE_EVENT_CLASS(print_icmp,
+ 		__entry->ip_proto = ip_proto;
+ 		__entry->type = type;
+ 		__entry->sequence = sequence;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 	),
+ 
+ 	TP_printk("ICMP: skbaddr=%pK, len=%d, [%s] type=%u sequence=%u source=%s dest=%s",
+@@ -231,8 +231,8 @@ DECLARE_EVENT_CLASS(print_tcp,
+ 	TP_fast_assign(
+ 		__entry->skbaddr = skb;
+ 		__entry->len = skb->len;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 		__entry->source = tp->source;
+ 		__entry->dest = tp->dest;
+ 		__entry->seq = tp->seq;
+@@ -288,8 +288,8 @@ DECLARE_EVENT_CLASS(print_udp,
+ 	TP_fast_assign(
+ 		__entry->skbaddr = skb;
+ 		__entry->len = skb->len;
+-		__assign_str(saddr, saddr);
+-		__assign_str(daddr, daddr);
++		__assign_str(saddr);
++		__assign_str(daddr);
+ 		__entry->source = uh->source;
+ 		__entry->dest = uh->dest;
+ 		__entry->ip_id = ip_id;
+-- 
+2.56.1
+
