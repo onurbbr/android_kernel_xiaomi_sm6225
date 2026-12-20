@@ -61,3 +61,9 @@ blocklist vsock
 blocklist vsock_diag
 blocklist xc4000
 blocklist xc5000
+# Built for Widevine L1 diagnostics, but not auto-loaded until they are
+# confirmed not to break boot: qce50/qcedev need the SPS BAM driver.
+blocklist sps_drv
+blocklist qce50_dlkm
+blocklist qcedev-mod_dlkm
+blocklist qcrypto-msm_dlkm
