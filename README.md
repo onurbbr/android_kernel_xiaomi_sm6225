@@ -41,21 +41,23 @@ subsystem was used rather than merely linked in.
 | Modem and mobile data | Working | calls, SMS and mobile data work |
 | Clocks, pinctrl, interconnect | Working | gcc/dispcc/gpucc/debugcc, pinctrl-khaje/bengal, bengal NoC |
 | Storage | Working | `ufs-qcom` with the `phy-qcom-ufs-qmp-v4-khaje` PHY, and `sdhci-msm` with `cqhci` for microSD |
-| Encryption | Working | file-based encryption: encrypted `/data` decrypts, with the stock keymaster 4.1 and gatekeeper HALs and metadata-encrypted wrapped keys |
-| Display and GPU | Working | `msm_drm` and `msm_kgsl`; the panel comes up on the phone |
-| Touch and peripherals | Working | `focaltech_fts_i2c`, `goodix_ts`, `goodix_fp` or `fpc1020`, `rtc-pm8xxx`, the PMIC vibrator |
+| Encryption | Working | file-based encryption: encrypted `/data` decrypts, with the stock keymaster 4.1 and gatekeeper HALs and metadata-encrypted wrapped keys; `qseecom_dlkm`, `smcinvoke_dlkm`, `tz_log_dlkm`, `qce50_dlkm`, `qcedev-mod_dlkm`, `qcrypto-msm_dlkm` and the SPS BAM driver (`sps_drv`) are built and loaded |
+| DRM / Widevine | Working | Widevine L1 (DRM Info reports L1) through the smcinvoke/qseecom stack, `/dev/qce` with `CONFIG_QCE_OPTIMIZED_BAM` off for the SM6225 Crypto 5 BAM |
+| Display and GPU | Working | `msm_drm` and `msm_kgsl`; the panel comes up, AOD and double-tap-to-wake work |
+| Touch and peripherals | Working | `ft3519t_i2c`, `goodix_ts` (GT9896), `goodix_fp` or `fpc1020`, `rtc-pm8xxx`, the PMIC vibrator |
+| NFC | Working | `stm_nfc_i2c` (ST21NFC) with the topaz DT `st,irq-gpio`, `st,reset-gpio` and `st,clkreq-gpio` properties |
 | Thermal | Working | the vendor tsens block built as modules: 25 zones, CPU, GPU and `mapss` temperatures, and `/sys/class/thermal/thermal_message` for the ROM |
 | Infrared | Working | the consumer IR LED on the Geni SPI bus, driven through `spidev` and the vendor SPI controller |
 | Power and charging | Working | PMIC shutdown type, charger and fuel gauge; power off stays off |
 | USB, fastbootd and recovery | Working | USB and fastbootd enumerate the device; recovery boots |
-| Audio and SmartPA | Working | playback and capture work through the `aw87xxx` SmartPA and the bolero/lpass-cdc codecs |
+| Audio and SmartPA | Working | playback and capture through the `aw87xxx`, `sipa_dlkm` (SIA81xx) and `fs1815_dlkm` (FourSemi FS1815) SmartPA drivers and the bolero/lpass-cdc codecs; SIPA and FS1815 are powered from the wcd937x AUX DAPM path |
 | Camera and video | Working | `camera.ko`, `msm_video`, `msm-mmrm` and the graphics modules |
 | WLAN, BT and FM | Working | `qca_cld3_wlan`, `wlan_firmware_service`, the bt-kernel stack and FM radio |
 | FastRPC | Working | the 5.15 `adsprpc` and the CDSP compute context |
 | Base updates | Working | tracks the ACK 6.18 LTS branch; currently Linux 6.18.67 |
 
-Every build produces 199 first-stage modules and a `vendor_dlkm` image of 388
-modules from the fourteen vendor trees under `workspace/techpacks`.
+Every build produces the first-stage modules and a `vendor_dlkm` image from
+the fourteen vendor trees under `workspace/techpacks`.
 
 The consumer IR transmitter is the one board device that needs no feature
 group but does need a patch. The device tree puts it on the Geni SPI bus as
