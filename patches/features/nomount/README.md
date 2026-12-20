@@ -7,7 +7,7 @@ systemless change needs no second mount namespace.
 ## Upstream
 
 * Repository: https://github.com/maxsteeel/nomount
-* Commit: 6849f00a342b80338fb4398765f75f014dbcd557
+* Commit: 950d2ca6193d26fcd460e39397c31758e04d06ae (v2.4.0)
 * Licence: GPL-2.0-only for the kernel driver (`kernel/LICENSE`), GPL-3.0-only
   for the userspace side, which is not included here.
 

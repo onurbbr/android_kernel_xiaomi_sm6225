@@ -14,7 +14,7 @@ them together with the namespaces and the network helpers the app documents.
 ## Upstream
 
 * Repository: https://github.com/ravindu644/Droidspaces-OSS
-* Commit: 0fbda4015a33543162269fd229e08634934d2297
+* Commit: 863eed3ccdefc265566d8d11c3dcd48bad86b9d0 (v7.6.0)
 * File: `Documentation/resources/kernel-patches/GKI/kernel-6.12/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch`
 * Licence: GPL-3.0
 

@@ -7,7 +7,7 @@ function refuses to serve those without the DVD handling added by PiKVM.
 ## Upstream
 
 * Repository: https://github.com/ravindu644/USB-Arsenal
-* Commit: ce04fbe20a5fd55ae41e6c0710478071b5a1b8db
+* Commit: 8bbfc5f3c161258ecda8d3607c462acb1d01158d (v1.8.5)
 * File: `kernel-patches/6.12/0001-pikvm-msd-dvd-support.patch`
 * Licence: GPL-3.0
 * Original author: Maxim Devaev <mdevaev@gmail.com>, PiKVM
@@ -22,7 +22,9 @@ of which moved between the two releases.
   (READ_HEADER, READ_TOC, GET_CONFIGURATION, mode pages) and reports the
   backing file as a DVD when it is large enough.
 * `drivers/usb/gadget/function/storage_common.[ch]`: the `cd_as_dvd` flag and
-  its helpers.
+  its helpers. The bit sits after `nofua` and is hidden from genksyms
+  (`#ifndef __GENKSYMS__`) so the GKI `struct fsg_lun` layout and the symbol
+  CRCs of the stock modules stay unchanged.
 
 The fragment only restates the two options that build the function; the GKI
 configuration already enables them.
