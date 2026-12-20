@@ -1,0 +1,32 @@
+From: onurbbr <onurbuber@engineer.com>
+Date: Sat, 19 Dec 2026 23:00:00 +0300
+Subject: soc: build the SPS driver that qce50 needs
+
+Enabling CONFIG_CRYPTO_DEV_QCEDEV builds qce50_dlkm, whose BAM transport
+calls the SPS driver (sps_alloc_endpoint, sps_connect, sps_transfer_one,
+sps_register_bam_device, sps_bam_enable_irqs, ...). The generated Kbuild
+never built sps_drv.ko, so qce50_dlkm failed modpost with every SPS symbol
+undefined and "/dev/qce" was missing, breaking Widevine L1's CP_ION path.
+
+Add the sps_drv composite module (bam, sps, sps_bam, sps_dma, sps_map,
+sps_mem and sps_rm) with the usual vendor include paths. It compiles
+against the 6.18 tree without changes and depends on qcom_ipc_logging.
+---
+diff --git a/tree/Kbuild b/tree/Kbuild
+index a3cc0d9..d5af7ac 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -877,3 +877,13 @@ CFLAGS_kernel/sched/walt/pipeline.o += -I$(M)/kernel/sched/walt
+ CFLAGS_kernel/sched/walt/smart_freq.o += -I$(M)/kernel/sched/walt
+ CFLAGS_kernel/sched/walt/walt_storage_lb.o += -I$(M)/kernel/sched/walt
+ CFLAGS_kernel/sched/walt/mvp_locking.o += -I$(M)/kernel/sched/walt
++
++obj-m += sps_drv.o
++sps_drv-y := drivers/soc/qcom/sps/bam.o drivers/soc/qcom/sps/sps.o drivers/soc/qcom/sps/sps_bam.o drivers/soc/qcom/sps/sps_dma.o drivers/soc/qcom/sps/sps_map.o drivers/soc/qcom/sps/sps_mem.o drivers/soc/qcom/sps/sps_rm.o
++CFLAGS_drivers/soc/qcom/sps/bam.o += -I$(M)/drivers/soc/qcom/sps -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
++CFLAGS_drivers/soc/qcom/sps/sps.o += -I$(M)/drivers/soc/qcom/sps -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
++CFLAGS_drivers/soc/qcom/sps/sps_bam.o += -I$(M)/drivers/soc/qcom/sps -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
++CFLAGS_drivers/soc/qcom/sps/sps_dma.o += -I$(M)/drivers/soc/qcom/sps -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
++CFLAGS_drivers/soc/qcom/sps/sps_map.o += -I$(M)/drivers/soc/qcom/sps -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
++CFLAGS_drivers/soc/qcom/sps/sps_mem.o += -I$(M)/drivers/soc/qcom/sps -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
++CFLAGS_drivers/soc/qcom/sps/sps_rm.o += -I$(M)/drivers/soc/qcom/sps -I$(M)/drivers/soc/qcom -I$(M)/kernel/trace -I$(M)/drivers/dma-buf/heaps -I$(M)/drivers/dma-buf/heaps/aizerofs -I$(M)/drivers/soc/qcom/mem_buf -I$(M)/include/linux -I$(M)/drivers/firmware/qcom -I$(M)/drivers/virt/gunyah -I$(M)/arch/arm64/gunyah -I$(M)/include/linux/gunyah
