@@ -82,7 +82,7 @@ index bce36e7..72da54f 100644
  
  static const struct of_device_id qcota_match[] = {
 diff --git a/tree/crypto-qti/qce50.c b/tree/crypto-qti/qce50.c
-index a617391..62b3aca 100644
+index a617391..b4f2178 100644
 --- a/tree/crypto-qti/qce50.c
 +++ b/tree/crypto-qti/qce50.c
 @@ -25,7 +25,7 @@
@@ -112,6 +112,60 @@ index a617391..62b3aca 100644
  	pce_dev->qce_stats.no_of_timeouts++;
  	pr_debug("pcedev %d mode switch to INTR\n", pce_dev->dev_no);
  }
+@@ -6237,7 +6237,7 @@ static int __qce_get_device_tree_data(struct platform_device *pdev,
+ 		struct qce_device *pce_dev)
+ {
+ 	struct resource *resource;
+-	int rc = 0, i = 0;
++	int rc = 0, i = 0, irq;
+ 
+ 	pce_dev->is_shared = of_property_read_bool((&pdev->dev)->of_node,
+ 				"qcom,ce-hw-shared");
+@@ -6367,11 +6367,12 @@ static int __qce_get_device_tree_data(struct platform_device *pdev,
+ 		goto err_getting_bam_info;
+ 	}
+ 
+-	resource  = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
+-	if (resource) {
+-		pce_dev->ce_bam_info.bam_irq = resource->start;
++	irq = platform_get_irq(pdev, 0);
++	if (irq > 0) {
++		pce_dev->ce_bam_info.bam_irq = (uint32_t)irq;
+ 	} else {
+-		pr_err("CRYPTO BAM IRQ unavailable.\n");
++		pr_err("CRYPTO BAM IRQ unavailable (%d).\n", irq);
++		rc = (irq < 0) ? irq : -ENODEV;
+ 		goto err_dev;
+ 	}
+ 	return rc;
+@@ -6631,7 +6632,7 @@ void *qce_open(struct platform_device *pdev, int *rc)
+ 	if (pce_dev->enable_s1_smmu) {
+ 		if (qce_smmu_init(pce_dev)) {
+ 			*rc = -EIO;
+-			goto err_pce_dev;
++			goto err_iobase;
+ 		}
+ 	}
+ 
+@@ -6652,12 +6653,16 @@ void *qce_open(struct platform_device *pdev, int *rc)
+ 	pce_dev->iovec_memsize = TOTAL_IOVEC_SPACE_PER_PIPE *
+ 						MAX_QCE_ALLOC_BAM_REQ * 2;
+ 	pce_dev->iovec_vmem = kzalloc(pce_dev->iovec_memsize, GFP_KERNEL);
+-	if (pce_dev->iovec_vmem == NULL)
++	if (pce_dev->iovec_vmem == NULL) {
++		*rc = -ENOMEM;
+ 		goto err_mem;
++	}
+ 
+ 	pce_dev->dummyreq_in_buf = kzalloc(DUMMY_REQ_DATA_LEN, GFP_KERNEL);
+-	if (pce_dev->dummyreq_in_buf == NULL)
++	if (pce_dev->dummyreq_in_buf == NULL) {
++		*rc = -ENOMEM;
+ 		goto err_mem;
++	}
+ 
+ 	*rc = __qce_init_clk(pce_dev);
+ 	if (*rc)
 diff --git a/tree/crypto-qti/qcedev.c b/tree/crypto-qti/qcedev.c
 index 39b2623..4e16f25 100644
 --- a/tree/crypto-qti/qcedev.c
