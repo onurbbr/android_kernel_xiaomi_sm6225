@@ -170,6 +170,15 @@ ksu_pin_version() {
     die "kernelsu: $commit is not a commit in $repo_url"
   fi
 
+  # The merge base is measured against the upstream branch tip, so refresh the
+  # remote-tracking ref: a cache populated before a pin moved still points at
+  # the old tip and would report the previous version code. Best effort, so an
+  # offline rebuild keeps the cached ref instead of failing.
+  if ! git -C "$repo" fetch -q --filter=blob:none origin \
+      "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
+    log "kernelsu: could not refresh origin/$branch, using the cached ref"
+  fi
+
   # If the pinned commit is not connected to the upstream branch (pinned from a
   # fork point, say), count from the commit itself rather than guessing.
   base=$(git -C "$repo" merge-base "$commit" "refs/remotes/origin/$branch" 2>/dev/null) \
