@@ -53,25 +53,27 @@ patches/features
     against the trees above. Every feature's patches/features/<name>/README.md
     records its upstream repository, commit and licence:
 
-    kernelsu     KernelSU-Next, commit b810f4c6 (the upstream dev branch). The
+    kernelsu     KernelSU-Next, commit 637c18ba (the upstream dev branch). The
                  kernel subtree is GPL-2.0 (kernel/LICENSE); the upstream
                  repository as a whole is GPL-3.0. Copyright the KernelSU-Next
                  and KernelSU contributors. Only the kernel subtree is
                  redistributed here. Applied when susfs is not selected.
 
     kernelsu-susfs
-                 The same tree from pershoot's fork, commit 980cce07 (the
+                 The same tree from pershoot's fork, commit ca03c0f9 (the
                  dev-susfs branch), which carries the kernel-side SUSFS glue
                  SUSFS patches into. Licence as above, plus the pershoot
                  contributors. Applied only when susfs is selected.
 
     susfs        SUSFS by simonpunk and contributors, GPL-3.0. Ported to
                  linux 6.18 by the WildKernels/GKI_KernelSU_SUSFS project,
-                 from susfs4ksu commit 68f62fae. Copyright simonpunk, the
-                 susfs4ksu contributors and the port's authors.
+                 from susfs4ksu commit 89d77f35 via the port at 124cf3dd.
+                 Copyright simonpunk, the susfs4ksu contributors and the
+                 port's authors.
 
-    bbg          Baseband Guard by Github@showdo and contributors, GPL-2.0.
-                 Copyright vc-teahouse and the Baseband-guard contributors.
+    bbg          Baseband Guard by Github@showdo and contributors, GPL-2.0
+                 (commit 48d9fdea). Copyright vc-teahouse and the
+                 Baseband-guard contributors.
 
     droidspaces  The kABI patch from DroidSpaces (ravindu644/Droidspaces-OSS,
                  commit 0fbda401), GPL-3.0. Copyright ravindu644 and the
@@ -92,7 +94,7 @@ patches/features
                  Only the version line of the file is rewritten at build time.
 
     performance  The low-risk tunings from WildKernels/kernel_patches
-    unicode-fix  (commit 70c394f1). GPL-2.0. The patches were re-authored
+    unicode-fix  (commit ea31ce95). GPL-2.0. The patches were re-authored
                  against 6.18.67, so their From lines name this repository;
                  the upstream origin of each change is recorded in the
                  group's README.md.

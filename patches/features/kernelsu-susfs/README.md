@@ -9,7 +9,7 @@ same upstream tree without the fork's SUSFS code.
 
 - Upstream: https://github.com/pershoot/KernelSU-Next (a KernelSU-Next fork)
 - Branch: `dev-susfs`
-- Commit: `980cce072b9f62406de0779b30b9632e8e0fcd25` (2026-10-12)
+- Commit: `ca03c0f9b08dbf74694f3f5480bb39c9df3c43f2` (2026-12-18)
 - Vendored path: `kernel/` only, installed as `drivers/kernelsu/`
 
 ## Licence
@@ -74,3 +74,9 @@ loadable module instead.
 The GKI protected-exports list that older trees carried under
 `android/abi_gki_protected_exports_*` and `modules.bzl` does not exist in ACK
 6.18.39, so nothing is removed to let the vendor modules load.
+
+This refresh is based on upstream dev `637c18ba` (the same pin as the plain
+`kernelsu` group, so the reported version matches). It adds UID policy
+snapshots, the KSU marks split, SuSFS v2.4.0 coexistence and the Samsung
+KDP/RKP/DEFEX compatibility helpers; the kernel-side SUSFS glue the feature
+patch links against is unchanged.

@@ -5,10 +5,10 @@ firmware and the modem's persistent state, so a malicious script cannot
 leave the device unflashable from userspace.
 
 - Upstream: https://github.com/vc-teahouse/Baseband-guard
+- Upstream commit: `48d9fdea643bcb41d204541400e9d8656b97a54f` (2026-11-23)
 - Licence: GPL-2.0 (see `LICENSE` in the vendored directory)
-- Source of this copy: the tree that was hardware-verified on tapas in the
-  previous repository, `common/security/baseband-guard/`, which carried the
-  6.18 compatibility work.
+- The vendored module matches upstream at that commit verbatim; only the
+  repository's `.github` CI files are omitted.
 
 ## Files touched
 
@@ -22,9 +22,9 @@ leave the device unflashable from userspace.
 
 Upstream calls `blkdev_get_no_open()` without declaring it. The prototype
 lived in `include/linux/blkdev.h` until 6.18 moved it into the private
-`block/blk.h`, and 6.15 added the `bool autoload` argument. The vendored
+`block/blk.h`, and 6.15 added the `bool autoload` argument. Upstream's
 `kernel_compat.h` already declares both arities and routes the unguarded
-call through a wrapper; no further change was needed for 6.18.39.
+call through a wrapper; no further change is needed for 6.18.67.
 
 `CONFIG_BBG_BLOCK_BOOT` and `CONFIG_BBG_BLOCK_RECOVERY` stay at their
 default of `n`: enabling them would break flashing from userspace.

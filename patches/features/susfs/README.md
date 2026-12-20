@@ -5,9 +5,12 @@ the interfaces the platform and the app sandbox inspect.
 
 - Project: https://gitlab.com/simonpunk/susfs4ksu
 - Upstream branch the port is based on: `gki-android16-6.12`
-- Upstream commit: `68f62fae75ada3959f816841a3c64299383521ed`
+- Upstream commit: `89d77f3575e626ee6ad9f820de5b8ee24ca87951`
 - 6.18 port vendored from: https://github.com/WildKernels/GKI_KernelSU_SUSFS
-  (`.github/actions/susfs/susfs618/kernel_patches/`)
+  at `124cf3ddc4c02a4bd28381921f3709ea6cd1021b`, which applies the 6.12 patch
+  plus its 6.18 fix patches; its `next` flavour also carries pershoot's
+  three `fs/susfs.c` picks (`c295ff24`, `08cbf196`, `2e6b9936`) for
+  KernelSU-Next.
 
 No upstream branch exists for android17-6.18 — susfs4ksu's newest is
 gki-android16-6.12 — so the port is a third-party one and is vendored rather
@@ -28,42 +31,38 @@ from `/proc/kallsyms` at build time.
 
 ## What the patch touches
 
-31 files: the new `fs/susfs.c`, `include/linux/susfs.h`,
-`include/linux/susfs_def.h`, one line in `fs/Makefile`, and hooks in
-`fs/`, `mm/`, `kernel/` and `security/selinux/`.
+29 files: the new `fs/susfs.c`, `include/linux/susfs.h`,
+`include/linux/susfs_def.h`, hooks in `fs/`, `mm/`, `kernel/` and
+`security/selinux/`, and the compile-time symbol filters in
+`scripts/kallsyms.c` and `scripts/link-vmlinux.sh`.
 
 ## Porting notes
 
-- The patch is the WildKernels 6.18 port, not a fresh forward-port.
-- One hunk re-anchored: `__access_remote_vm()` in `mm/memory.c` calls ACK's
-  `ptshare_get_user_page_vma_remote()`, while the upstream patch expects
-  `get_user_page_vma_remote()`. The `CONFIG_KSU_SUSFS_SUS_MAP` guard is
-  applied around the local call.
+- The patch is assembled the way the WildKernels 6.18 port builds it: the
+  simonpunk `gki-android16-6.12` base patch (with pershoot's `fs/susfs.c`
+  picks applied) plus the port's per-file 6.18 fix patches, not a fresh
+  forward-port.
+- `__access_remote_vm()` in `mm/memory.c` calls ACK's
+  `ptshare_get_user_page_vma_remote()`, while the base patch expects
+  `get_user_page_vma_remote()`; the port's reject fix re-anchors the
+  `CONFIG_KSU_SUSFS_SUS_MAP` guard around the local call.
 - Requires the `dev-susfs` branch of KernelSU-Next (see the `kernelsu`
   feature): the hooks reference `ksu_su_compat_enabled` as a static key and
   the `ksu_handle_*` exports that only that branch provides.
-- Two fixes the vendored port is missing on 6.18; both are taken from a tree
-  that is known to boot on this device.
-  - `ND_FLAGS_LOOKUP_LAST` was `0x2000000`, which 6.18 defines as
-    `LOOKUP_NO_MAGICLINKS`. Path lookup ors the flag into `nd->flags` for
-    every final component that takes the slow path, so a magic link
-    (`/proc/self/fd/N`, `/proc/self/exe`, `/proc/self/ns/*`) resolved as the
-    last component came back `-ELOOP`. It is `BIT(15)` now, the last spare
-    pathwalk bit.
-  - `clone_mnt()` copies `old->mnt.mnt_flags` and keeps
-    `VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT`. That bit means "this mount's ID
-    was never put in the xarray", so `mnt_free_id()` skips it — but a plain
-    clone of an unshared mount does get a real ID, so its slot stayed behind
-    and pointed at the freed mount. The bit is cleared before the unshared
-    case sets it again.
-  - `susfs_is_inode_sus_path()` was defined with one parameter while
-    `fs/namei.c` and `fs/readdir.c` call it with two (`idmap`, `inode`). On
-    arm64 the callee reads `x0`, so it received the idmap pointer as its
-    inode and dereferenced it. `struct mnt_idmap` is 136 bytes and
-    `struct inode` keeps `i_mapping` at offset 48 and `i_sb` at 40, so for
-    the zeroed `nop_mnt_idmap` the read lands on NULL (the
-    "inode->i_mapping is NULL" spam) and for any other idmap on a wild
-    `i_sb`, which crashes the boot. The definition
-    and its in-file prototype now take `(struct mnt_idmap *idmap, struct
-    inode *inode)`; the idmap is not consulted because this port filters on
-    the caller's uid.
+- 6.18 updates carried by the port:
+  - Symbol hiding moved from a runtime `/proc/kallsyms` filter to a
+    compile-time symbol table in `scripts/kallsyms.c`, enabled through
+    `scripts/link-vmlinux.sh`.
+  - The fake mount-id allocators use a private `sus_mnt_id_ida` and the 6.18
+    `struct mount` layout, and `mnt_free_id()` frees fake ids from that ida.
+  - `ND_FLAGS_LOOKUP_LAST` is `0x800` (a spare pathwalk bit on 6.18), so it
+    no longer collides with `LOOKUP_NO_MAGICLINKS` (`BIT(25)`).
+  - `susfs_is_inode_sus_path()` takes the inode only and both callers in
+    `fs/namei.c` and `fs/readdir.c` were updated to match.
+  - Missing prototypes in `fs/susfs.c`, `fs/namespace.c`, `fs/statfs.c` and
+    `security/selinux/ss/services.c`, and the SELinux per-cred
+    `cred_security_struct` split, are fixed by the port's fix patches.
+- One local fix remains on top of the port: `clone_mnt()` clears
+  `VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT` before the unshared case sets it
+  again. `MNT_INTERNAL_FLAGS` does not cover that bit, so a clone of an
+  unshared mount would inherit it and never free its id.

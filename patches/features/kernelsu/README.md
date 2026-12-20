@@ -8,7 +8,7 @@ driver plus the kernel-side SUSFS glue it needs.
 
 - Upstream: https://github.com/KernelSU-Next/KernelSU-Next
 - Branch: `dev`
-- Commit: `b810f4c6e78bbde8fba7a5f5d2d9c609634092ab` (2026-12-06)
+- Commit: `637c18ba359ea6e63bb7d32e1876853513dc447c` (2026-12-18)
 - Vendored path: `kernel/` only, installed as `drivers/kernelsu/`
 
 ## Licence
@@ -52,9 +52,10 @@ the pinned commit — `30000 + git rev-list --count` of the merge base with
 Nothing is hard-coded in the patch, and moving the pin in
 `build/config/sources.env` moves the reported version.
 
-Because both root groups were pinned at the same commit (`b810f4c6` is also
-the merge base of the SUSFS fork), they report the same version code and
-accept the same manager APK.
+Both root groups report the same version code: the SUSFS fork at `ca03c0f9`
+is based on upstream dev `637c18ba`, so both count from that commit and
+accept the same manager APK. The refresh brings UID policy snapshots, the KSU
+marks split and the 6.18 LKM KMI fix.
 
 ## Manager
 

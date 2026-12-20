@@ -7,7 +7,8 @@ space — and then the cursor lands on the terminating NUL and the next
 before moving anything.
 
 - Upstream: WildKernels/kernel_patches, `common/unicode_bypass_fix_6.1+.patch`,
-  commit 70c394f16d82.
+  commit ea31ce95ddeaaab38862b07ba021cdb412e127e0 (unchanged since
+  70c394f16d82).
 - Licence: GPL-2.0.
 - Porting change: the patch is rebased onto the 6.18.39 `utf8-norm.c`, whose
   age table moved to `u8c->um->tables->utf8agetab[]`. The upstream `//`

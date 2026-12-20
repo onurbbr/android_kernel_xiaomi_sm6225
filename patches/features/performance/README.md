@@ -1,8 +1,9 @@
 # performance
 
 A set of small scheduler, memory and power tunings, ported one patch at a
-time from WildKernels/kernel_patches `common/`, commit 70c394f16d82
-(GPL-2.0). Each patch keeps its own subject so it can be dropped on its own.
+time from WildKernels/kernel_patches `common/`, commit ea31ce95ddeaaab38862b07ba021cdb412e127e0
+(GPL-2.0; the selected patches are unchanged since 70c394f16d82). Each
+patch keeps its own subject so it can be dropped on its own.
 
 ## Kept
 
