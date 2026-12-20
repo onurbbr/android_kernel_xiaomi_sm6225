@@ -21,6 +21,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$ROOT/scripts/lib/manifest.sh"
 # shellcheck source=scripts/lib/sourcecache.sh
 . "$ROOT/scripts/lib/sourcecache.sh"
+# shellcheck source=scripts/lib/ksuversion.sh
+. "$ROOT/scripts/lib/ksuversion.sh"
 
 COMMON="${COMMON:-$ROOT/workspace/common}"
 SOC="${SOC:-$ROOT/workspace/soc}"
@@ -133,9 +135,10 @@ the inputs and outputs; SOURCE_CACHE relocates the shared upstream clones.
 The toolchain (Google's clang and kernel-build-tools) is fetched into
 prebuilts/ on first use; scripts/fetch-toolchain.sh does that on its own too.
 
-The sources are fetched automatically when the workspace is missing or does
-not match the selection, so a plain run of build.sh is the whole build. On a
-warm source cache that is a few seconds; --no-fetch turns it off.
+Before building, build.sh checks the workspace against the pins in
+configs/sources.env for the requested root and features and refreshes anything
+out of date (selection, patch series or derived KernelSU-Next version). On a
+warm source cache that is a few seconds; --no-fetch turns the fetch off.
 EOF
 }
 
@@ -279,7 +282,77 @@ if [ "$CLEAN" = 1 ]; then
   fi
 fi
 
-if [ "$FETCH_ONLY" = 1 ] || { [ "$FETCH" = 1 ] && ! state_read_ok "$WORKSPACE_DIR" "$ROOT_FLAVOR" "$FEATURES"; }; then
+# Pre-build source check. Every pin in configs/sources.env that affects the
+# requested root and features is part of the selection marker hash, and the
+# KernelSU-Next version baked into the fetched driver is checked against the
+# version computed from the current pin. A stale workspace is refreshed
+# before the build instead of being built silently.
+check_workspace_sources() {
+  local ws="$1" root="$2" feats="$3"
+  local rg actual dir prefix repo repo_url commit branch
+
+  state_read_ok "$ws" "$root" "$feats" || return 1
+
+  rg="$(manifest_root_group "$root" "$feats")" || return 2
+  [ -n "$rg" ] || return 0
+
+  dir="$ws/common/drivers/kernelsu"
+  if [ ! -f "$dir/Kbuild" ]; then
+    echo "sources: $dir/Kbuild is missing from the workspace" >&2
+    return 1
+  fi
+  actual="$(sed -n 's/^KSU_VERSION_FALLBACK := //p' "$dir/Kbuild" | head -n1)"
+
+  # The version is derived from the pinned commit and the cache's branch ref.
+  # Without a populated cache there is no history to compute it from; the
+  # selection marker already proved that the pins themselves match, so leave
+  # the decision to fetch-sources if it has to run.
+  case "$rg" in
+    kernelsu)       prefix=FEATURE_KERNELSU ;;
+    kernelsu-susfs) prefix=FEATURE_KERNELSU_SUSFS ;;
+    *) return 0 ;;
+  esac
+  eval "repo_url=\${${prefix}_REMOTE:-}"
+  eval "commit=\${${prefix}_COMMIT:-}"
+  eval "branch=\${${prefix}_BRANCH:-dev}"
+  repo="$(source_repo_path "${rg/kernelsu/ksun}")"
+  [ -d "$repo/.git" ] || return 0
+
+  if ! ksu_pin_setup "$rg" >/dev/null; then
+    echo "sources: could not verify the KernelSU-Next pin, keeping the workspace as is" >&2
+    return 0
+  fi
+  if ! ksu_pin_compute >/dev/null; then
+    echo "sources: could not compute the KernelSU-Next version, keeping the workspace as is" >&2
+    return 0
+  fi
+
+  if [ "$actual" != "$KSU_PIN_VERSION" ]; then
+    echo "sources: workspace reports KernelSU-Next version '${actual:-unset}', configs/sources.env pin ${commit:0:12} yields $KSU_PIN_VERSION" >&2
+    return 1
+  fi
+  return 0
+}
+
+echo "=== Source check: configs/sources.env ==="
+need_fetch=0
+if [ "$FETCH_ONLY" = 1 ]; then
+  need_fetch=1
+elif [ ! -f "$WORKSPACE_DIR/.selection" ]; then
+  echo "==> workspace has no fetched sources yet"
+  need_fetch=1
+elif check_workspace_sources "$WORKSPACE_DIR" "$ROOT_FLAVOR" "$FEATURES"; then
+  echo "==> sources match configs/sources.env (--root $ROOT_FLAVOR --features ${FEATURES:-none}, $(manifest_hash "$ROOT_FLAVOR" "$FEATURES" | cut -c1-12))"
+else
+  if [ "$FETCH" = 1 ] || [ "$FETCH_ONLY" = 1 ]; then
+    echo "==> workspace is out of date with configs/sources.env; refreshing"
+  else
+    echo "==> workspace is out of date with configs/sources.env"
+  fi
+  need_fetch=1
+fi
+
+if [ "$need_fetch" = 1 ] && [ "$FETCH" = 1 ]; then
   echo "=== Phase 0: fetch the sources ==="
   "$ROOT/scripts/fetch-sources.sh" --root "$ROOT_FLAVOR" --features "${FEATURES:-none}" \
     --workspace "$WORKSPACE_DIR" || exit 1
@@ -293,11 +366,14 @@ fi
   exit 1
 }
 
-state_read_ok "$WORKSPACE_DIR" "$ROOT_FLAVOR" "$FEATURES" || {
-  echo "ERROR: the workspace does not match this selection; rerun" >&2
-  echo "       scripts/fetch-sources.sh --root $ROOT_FLAVOR --features ${FEATURES:-none}" >&2
-  exit 1
-}
+if [ "$need_fetch" = 1 ]; then
+  check_workspace_sources "$WORKSPACE_DIR" "$ROOT_FLAVOR" "$FEATURES" || {
+    echo "ERROR: the workspace still does not match configs/sources.env; rerun" >&2
+    echo "       scripts/fetch-sources.sh --root $ROOT_FLAVOR --features ${FEATURES:-none}" >&2
+    exit 1
+  }
+  echo "==> sources updated to match configs/sources.env ($(manifest_hash "$ROOT_FLAVOR" "$FEATURES" | cut -c1-12))"
+fi
 
 PREBUILTS="${PREBUILTS:-$ROOT/prebuilts}"
 # The tree names the compiler it was tested with: build.config.constants

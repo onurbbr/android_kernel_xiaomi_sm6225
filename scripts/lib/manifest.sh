@@ -227,7 +227,53 @@ groups_for() {
   done
 }
 
-# Every input that ends up in the workspace is hashed: the pin, the device
+# manifest_pins <root> <features>
+# Print the source pins from configs/sources.env that affect this selection:
+# the base pins (ACK, soc, techpacks, touch, stock config, Xiaomi) and every
+# FEATURE_<GROUP>_* variable of the groups the selection applies. A change to
+# any of these pins changes manifest_hash(), so a workspace fetched for an old
+# pin is recognised as stale and refreshed by build.sh.
+manifest_pins() {
+  _mp_root="$1"
+  _mp_feats="$(features_normalize "$2")" || return 1
+  (
+    # shellcheck source=/dev/null
+    . "$MANIFEST_ROOT/configs/sources.env"
+    _mp_all=
+    for _mp_g2 in $(feature_names; series_root_groups); do
+      _mp_all="$_mp_all FEATURE_$(printf '%s' "$_mp_g2" | tr 'a-z-' 'A-Z_')_"
+    done
+    for _mp_v in ACK_REMOTE ACK_REF ACK_COMMIT ACK_VERSION \
+                 SOC_REMOTE SOC_COMMIT \
+                 TECHPACK_REMOTE TECHPACK_REF TECHPACK_COMMIT \
+                 TOUCH_REMOTE TOUCH_COMMIT \
+                 STOCK_COMMIT \
+                 XIAOMI_REMOTE XIAOMI_COMMIT; do
+      printf 'pin %s=%s\n' "$_mp_v" "${!_mp_v:-}"
+    done
+    for _mp_g in $(groups_for "$_mp_root" "$_mp_feats"); do
+      _mp_p="FEATURE_$(printf '%s' "$_mp_g" | tr 'a-z-' 'A-Z_')_"
+      for _mp_v in $(compgen -v "$_mp_p" || true); do
+        _mp_skip=0
+        for _mp_p2 in $_mp_all; do
+          [ "$_mp_p2" = "$_mp_p" ] && continue
+          # Skip variables that belong to a more specific group whose prefix
+          # also starts with this one (kernelsu vs kernelsu-susfs).
+          case "$_mp_p2" in
+            "$_mp_p"*)
+              case "$_mp_v" in
+                "$_mp_p2"*) _mp_skip=1 ;;
+              esac ;;
+          esac
+        done
+        [ "$_mp_skip" = 1 ] && continue
+        printf 'pin %s=%s\n' "$_mp_v" "${!_mp_v:-}"
+      done
+    done
+  )
+}
+
+# Every input that ends up in the workspace is hashed: the pins, the device
 # series and the selected groups. A workspace whose marker does not match the
 # current pins and selection is refused rather than built.
 manifest_hash() {
@@ -236,7 +282,7 @@ manifest_hash() {
   {
     # shellcheck source=/dev/null
     . "$MANIFEST_ROOT/configs/sources.env"
-    printf 'pin %s\n' "$ACK_COMMIT" "$SOC_COMMIT" "$TECHPACK_COMMIT" "$TOUCH_COMMIT"
+    manifest_pins "$_root" "$_feats"
     printf 'ack %s\n' "$ACK_VERSION"
     printf 'root %s\n' "$_root"
     printf 'features %s\n' "$_feats"

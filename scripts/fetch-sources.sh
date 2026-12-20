@@ -26,6 +26,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/manifest.sh"
 # shellcheck source=lib/sourcecache.sh
 . "$ROOT/scripts/lib/sourcecache.sh"
+# shellcheck source=lib/ksuversion.sh
+. "$ROOT/scripts/lib/ksuversion.sh"
 
 WORKSPACE="$ROOT/workspace"
 ACK_REF_REQUEST=""
@@ -135,63 +137,15 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ksu_pin_version() {
   local group="$1"
   local dir="$WORKSPACE/common/drivers/kernelsu"
-  local prefix repo repo_url commit branch base count tag
 
   [ -d "$dir" ] || return 0
 
   # The two root groups come from two repositories; the version the driver
   # reports must be the one the manager built from that repository expects.
-  case "$group" in
-    kernelsu)      prefix=FEATURE_KERNELSU ;;
-    kernelsu-susfs) prefix=FEATURE_KERNELSU_SUSFS ;;
-    *) die "kernelsu: unknown root group '$group'" ;;
-  esac
-  eval "repo_url=\${${prefix}_REMOTE:-}"
-  eval "commit=\${${prefix}_COMMIT:-}"
-  eval "branch=\${${prefix}_BRANCH:-dev}"
+  ksu_pin_setup "$group" || exit 1
+  ksu_pin_compute || exit 1
 
-  repo="$(source_repo_path "${group/kernelsu/ksun}")"
-
-  if [ -z "$repo_url" ] || [ -z "$commit" ]; then
-    die "kernelsu: ${prefix}_REMOTE and ${prefix}_COMMIT must be set in configs/sources.env"
-  fi
-
-  if [ ! -d "$repo/.git" ]; then
-    log "kernelsu: cloning $repo_url for the version count"
-    rm -rf "$repo"
-    git clone -q --filter=blob:none --no-checkout "$repo_url" "$repo" \
-      || die "kernelsu: cannot clone $repo_url"
-  elif ! git -C "$repo" cat-file -e "$commit^{commit}" 2>/dev/null; then
-    git -C "$repo" fetch -q --filter=blob:none origin "$commit" \
-      || die "kernelsu: cannot fetch $commit from $repo_url"
-  fi
-
-  if ! git -C "$repo" rev-parse -q --verify "$commit^{commit}" >/dev/null; then
-    die "kernelsu: $commit is not a commit in $repo_url"
-  fi
-
-  # The merge base is measured against the upstream branch tip, so refresh the
-  # remote-tracking ref: a cache populated before a pin moved still points at
-  # the old tip and would report the previous version code. Best effort, so an
-  # offline rebuild keeps the cached ref instead of failing.
-  if ! git -C "$repo" fetch -q --filter=blob:none origin \
-      "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
-    log "kernelsu: could not refresh origin/$branch, using the cached ref"
-  fi
-
-  # If the pinned commit is not connected to the upstream branch (pinned from a
-  # fork point, say), count from the commit itself rather than guessing.
-  base=$(git -C "$repo" merge-base "$commit" "refs/remotes/origin/$branch" 2>/dev/null) \
-    || base="$commit"
-  count=$(git -C "$repo" rev-list --count "$base")
-  tag=$(git -C "$repo" describe --tags --abbrev=0 "$base" 2>/dev/null) || tag=""
-
-  case "$count" in
-    ''|*[!0-9]*) die "kernelsu: could not count the commits at $base" ;;
-  esac
-  [ -n "$tag" ] || die "kernelsu: no tag at or before $base; cannot name the version"
-
-  python3 - "$dir/Kbuild" "$((30000 + count))" "$count" "$tag" <<'PY' || die "kernelsu: the Kbuild does not look like the one this expects"
+  python3 - "$dir/Kbuild" "$KSU_PIN_VERSION" "$KSU_PIN_COUNT" "$KSU_PIN_TAG" <<'PY' || die "kernelsu: the Kbuild does not look like the one this expects"
 import sys
 path, version, count, tag = sys.argv[1:5]
 text = open(path).read()
@@ -213,7 +167,7 @@ for old, new in pairs:
     text = text.replace(old, new, 1)
 open(path, "w").write(text)
 PY
-  log "kernelsu: version $((30000 + count)), tag $tag (from ${commit:0:12} on $branch)"
+  log "kernelsu: version $KSU_PIN_VERSION, tag $KSU_PIN_TAG (from ${KSU_PIN_COMMIT:0:12} on $KSU_PIN_BRANCH)"
 }
 
 # ------------------------------------------------------------ tree patches ---
