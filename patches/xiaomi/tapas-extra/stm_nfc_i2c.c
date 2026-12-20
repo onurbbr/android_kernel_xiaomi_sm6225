@@ -24,6 +24,7 @@
 #include <linux/miscdevice.h>
 #include <linux/spinlock.h>
 #include <linux/of_gpio.h>
+#include <linux/gpio.h>
 #include <linux/workqueue.h>
 #include <linux/acpi.h>
 #include <linux/gpio/consumer.h>
@@ -854,6 +855,32 @@ static const struct acpi_gpio_mapping acpi_st21nfc_gpios[] = {
 	{ "clkreq-gpios", &clkreq_gpios, 1},
 };
 
+static struct gpio_desc *st21nfc_get_gpiod(struct device *dev,
+					   const char *of_prop,
+					   const char *con_id,
+					   enum gpiod_flags dflags,
+					   unsigned long fflags,
+					   const char *label)
+{
+	int gpio;
+	int ret;
+
+	if (dev->of_node && of_prop &&
+	    of_property_present(dev->of_node, of_prop)) {
+		gpio = of_get_named_gpio(dev->of_node, of_prop, 0);
+		if (gpio < 0)
+			return ERR_PTR(gpio);
+		if (!gpio_is_valid(gpio))
+			return ERR_PTR(-ENODEV);
+		ret = devm_gpio_request_one(dev, gpio, fflags, label);
+		if (ret)
+			return ERR_PTR(ret);
+		return gpio_to_desc(gpio);
+	}
+
+	return devm_gpiod_get(dev, con_id, dflags);
+}
+
 static int st21nfc_probe(struct i2c_client *client)
 {
 	int ret;
@@ -881,19 +908,27 @@ static int st21nfc_probe(struct i2c_client *client)
 	if (ret)
 		dev_dbg(dev, "Unable to add GPIO mapping table\n");
 
-	st21nfc_dev->gpiod_irq = devm_gpiod_get(dev, "irq", GPIOD_IN);
+	st21nfc_dev->gpiod_irq = st21nfc_get_gpiod(dev, "st,irq-gpio", "irq",
+						   GPIOD_IN, GPIOF_IN,
+						   "st21nfc_irq");
 	if (IS_ERR(st21nfc_dev->gpiod_irq)) {
 		dev_err(dev, "Unable to request irq-gpios\n");
 		return -ENODEV;
 	}
 
-	st21nfc_dev->gpiod_reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	st21nfc_dev->gpiod_reset = st21nfc_get_gpiod(dev, "st,reset-gpio",
+						     "reset", GPIOD_OUT_HIGH,
+						     GPIOF_OUT_INIT_HIGH,
+						     "st21nfc_reset");
 	if (IS_ERR(st21nfc_dev->gpiod_reset)) {
 		dev_warn(dev, "Unable to request reset-gpios\n");
 		return -ENODEV;
 	}
 
-	st21nfc_dev->gpiod_pidle = devm_gpiod_get(dev, "pidle", GPIOD_IN);
+	st21nfc_dev->gpiod_pidle = st21nfc_get_gpiod(dev, "st,pidle-gpio",
+						     "pidle", GPIOD_IN,
+						     GPIOF_IN,
+						     "st21nfc_pidle");
 	if (IS_ERR(st21nfc_dev->gpiod_pidle)) {
 		ret = 0;
 	} else {
@@ -941,7 +976,10 @@ static int st21nfc_probe(struct i2c_client *client)
 		}
 	}
 
-	st21nfc_dev->gpiod_clkreq = devm_gpiod_get(dev, "clkreq", GPIOD_IN);
+	st21nfc_dev->gpiod_clkreq = st21nfc_get_gpiod(dev, "st,clkreq-gpio",
+						      "clkreq", GPIOD_IN,
+						      GPIOF_IN,
+						      "st21nfc_clkreq");
 	if (IS_ERR(st21nfc_dev->gpiod_clkreq)) {
 		dev_dbg(dev, "[OPTIONAL] Unable to request clkreq-gpios\n");
 		st21nfc_dev->pinctrl_en = 0;
