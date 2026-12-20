@@ -20009,10 +20009,10 @@ index 0000000..8c87649
 +	$(MAKE) -C $(KERNEL_SRC) M=$(M) clean
 diff --git a/tree/asoc/codecs/sipa/sipa.c b/tree/asoc/codecs/sipa/sipa.c
 new file mode 100644
-index 0000000..8aa8062
+index 0000000..df9b291
 --- /dev/null
 +++ b/tree/asoc/codecs/sipa/sipa.c
-@@ -0,0 +1,2579 @@
+@@ -0,0 +1,2583 @@
 +/*
 + * Copyright (C) 2018, SI-IN, Yun Shi (yun.shi@si-in.com).
 + *
@@ -20875,12 +20875,16 @@ index 0000000..8aa8062
 +/* lct_audio add begin */
 +int wcd937x_sia81xx_resume(void)
 +{
++	if (NULL == g_wcd937x_sia_dev)
++		return -ENODEV;
 +	return sipa_resume(g_wcd937x_sia_dev);
 +}
 +EXPORT_SYMBOL(wcd937x_sia81xx_resume);
 +
 +int wcd937x_sia81xx_suspend(void)
 +{
++	if (NULL == g_wcd937x_sia_dev)
++		return -ENODEV;
 +	return sipa_suspend(g_wcd937x_sia_dev);
 +}
 +EXPORT_SYMBOL(wcd937x_sia81xx_suspend);
@@ -27205,7 +27209,7 @@ index 0f6b885..9515663 100644
  		else
  			continue;
 diff --git a/tree/asoc/codecs/wcd937x/wcd937x.c b/tree/asoc/codecs/wcd937x/wcd937x.c
-index a5732cf..9e15cca 100755
+index a5732cf..8d69d42 100755
 --- a/tree/asoc/codecs/wcd937x/wcd937x.c
 +++ b/tree/asoc/codecs/wcd937x/wcd937x.c
 @@ -115,8 +115,7 @@ static struct regmap_irq_chip wcd937x_regmap_irq_chip = {
@@ -27342,7 +27346,7 @@ index a5732cf..9e15cca 100755
  };
  
  #ifdef OPLUS_ARCH_EXTENDS
-@@ -2640,6 +2731,46 @@ static const struct snd_kcontrol_new tx_adc2_mux =
+@@ -2640,6 +2731,92 @@ static const struct snd_kcontrol_new tx_adc2_mux =
  static const struct snd_kcontrol_new rx_rdac3_mux =
  	SOC_DAPM_ENUM("RDAC3_MUX Mux", rdac3_enum);
  
@@ -27386,10 +27390,56 @@ index a5732cf..9e15cca 100755
 +}
 +#endif /* CONFIG_SND_SOC_AW87XXX */
 +
++#if defined(CONFIG_SND_SOC_SIPA)
++extern int wcd937x_sia81xx_resume(void);
++extern int wcd937x_sia81xx_suspend(void);
++static int sia81xx_dev_0_pa_event(struct snd_soc_dapm_widget *w,
++		     struct snd_kcontrol *control, int event)
++{
++	switch (event) {
++	case SND_SOC_DAPM_POST_PMU:
++		wcd937x_sia81xx_resume();
++		pr_debug("%s: power on", __func__);
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		wcd937x_sia81xx_suspend();
++		pr_debug("%s: power off", __func__);
++		break;
++	default:
++		pr_err("%s: invalid DAPM event %d\n", __func__, event);
++		break;
++	}
++
++	return 0;
++}
++#endif /* CONFIG_SND_SOC_SIPA */
++
++#if defined(CONFIG_SND_SOC_FS1815)
++extern void fsm_speaker_onn(void);
++extern void fsm_speaker_off(void);
++static int fs1815_dev_0_pa_event(struct snd_soc_dapm_widget *w,
++		     struct snd_kcontrol *control, int event)
++{
++	switch (event) {
++	case SND_SOC_DAPM_POST_PMU:
++		fsm_speaker_onn();
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		fsm_speaker_off();
++		break;
++	default:
++		pr_err("%s: invalid DAPM event %d\n", __func__, event);
++		break;
++	}
++
++	return 0;
++}
++#endif /* CONFIG_SND_SOC_FS1815 */
++
  static const struct snd_soc_dapm_widget wcd937x_dapm_widgets[] = {
  
  	/*input widgets*/
-@@ -2792,6 +2923,14 @@ static const struct snd_soc_dapm_widget wcd937x_dapm_widgets[] = {
+@@ -2792,6 +2969,24 @@ static const struct snd_soc_dapm_widget wcd937x_dapm_widgets[] = {
  				wcd937x_codec_enable_micbias_pullup,
  				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
  				SND_SOC_DAPM_POST_PMD),
@@ -27401,24 +27451,44 @@ index a5732cf..9e15cca 100755
 +				aw87xxx_pa_dev_1_event, SND_SOC_DAPM_POST_PMU |
 +				SND_SOC_DAPM_PRE_PMD),
 +#endif /* CONFIG_SND_SOC_AW87XXX */
++#if defined(CONFIG_SND_SOC_SIPA)
++	SND_SOC_DAPM_OUT_DRV_E("SIA81XX_DEV_0", SND_SOC_NOPM, 0, 0, NULL, 0,
++				sia81xx_dev_0_pa_event, SND_SOC_DAPM_POST_PMU |
++				SND_SOC_DAPM_PRE_PMD),
++#endif /* CONFIG_SND_SOC_SIPA */
++#if defined(CONFIG_SND_SOC_FS1815)
++	SND_SOC_DAPM_OUT_DRV_E("FS1815_DEV_0", SND_SOC_NOPM, 0, 0, NULL, 0,
++				fs1815_dev_0_pa_event, SND_SOC_DAPM_POST_PMU |
++				SND_SOC_DAPM_PRE_PMD),
++#endif /* CONFIG_SND_SOC_FS1815 */
  
  };
  
-@@ -2907,7 +3046,13 @@ static const struct snd_soc_dapm_route wcd937x_audio_map[] = {
+@@ -2907,7 +3102,23 @@ static const struct snd_soc_dapm_route wcd937x_audio_map[] = {
  	{"RDAC4", NULL, "RX3"},
  	{"AUX_RDAC", "Switch", "RDAC4"},
  	{"AUX PGA", NULL, "AUX_RDAC"},
-+#ifdef CONFIG_SND_SOC_AW87XXX
++#if defined(CONFIG_SND_SOC_AW87XXX) || defined(CONFIG_SND_SOC_SIPA) || defined(CONFIG_SND_SOC_FS1815)
++#if defined(CONFIG_SND_SOC_AW87XXX)
 +	/* tapas speaker PA aw87xxx@59 has dev_index = 0 and mixer control dev0_mode */
 +	{"AW87XXX_DEV_0", NULL, "AUX PGA"},
 +	{"AUX", NULL, "AW87XXX_DEV_0"},
++#endif /* CONFIG_SND_SOC_AW87XXX */
++#if defined(CONFIG_SND_SOC_SIPA)
++	{"SIA81XX_DEV_0", NULL, "AUX PGA"},
++	{"AUX", NULL, "SIA81XX_DEV_0"},
++#endif /* CONFIG_SND_SOC_SIPA */
++#if defined(CONFIG_SND_SOC_FS1815)
++	{"FS1815_DEV_0", NULL, "AUX PGA"},
++	{"AUX", NULL, "FS1815_DEV_0"},
++#endif /* CONFIG_SND_SOC_FS1815 */
 +#else
  	{"AUX", NULL, "AUX PGA"},
-+#endif /* CONFIG_SND_SOC_AW87XXX */
++#endif
  
  	{"RDAC3_MUX", "RX3", "RX3"},
  	{"RDAC3_MUX", "RX1", "RX1"},
-@@ -3812,12 +3957,10 @@ static int wcd937x_probe(struct platform_device *pdev)
+@@ -3812,12 +4023,10 @@ static int wcd937x_probe(struct platform_device *pdev)
  					&wcd937x_comp_ops, match);
  }
  
