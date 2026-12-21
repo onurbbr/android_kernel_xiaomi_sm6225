@@ -144,8 +144,8 @@ CONFIG_MEMCG_V1=y
 # callbacks eager so a short idle window does not hold them back.
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 # CONFIG_RCU_LAZY_DEFAULT_OFF is not set
-# fq as the default qdisc so TCP pacing is available without CAKE; BBR and
-# CAKE themselves stay off (see the deviations section).
+# fq as the default qdisc so TCP pacing is available; BBRv3 uses it while
+# CAKE stays off (see the deviations section).
 CONFIG_NET_SCH_FQ=y
 CONFIG_NET_SCH_DEFAULT=y
 CONFIG_DEFAULT_FQ=y
@@ -155,7 +155,11 @@ CONFIG_DEFAULT_NET_SCH="fq"
 # The validated 6.18 build ran without UBSAN: UBSAN_TRAP turns any undefined
 # behaviour into a panic on production hardware.
 # CONFIG_UBSAN is not set
-# gki_defconfig enables these two; the board does not use them. The source
-# stays in the tree, only the configuration turns them off.
+# gki_defconfig enables BBRv1 and CAKE. The board switches to BBRv3
+# (patches/kernel 0041) and does not use CAKE; the source stays in the tree,
+# only the configuration selects what is built.
 # CONFIG_TCP_CONG_BBR is not set
+CONFIG_TCP_CONG_BBR3=y
+CONFIG_DEFAULT_BBR3=y
+CONFIG_DEFAULT_TCP_CONG="bbr3"
 # CONFIG_NET_SCH_CAKE is not set

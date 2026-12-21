@@ -1,6 +1,7 @@
 # Network features the platform expects to find on a custom kernel but that
 # gki_defconfig leaves out. WireGuard is already =y there and is asserted by
-# the build; BBR and CAKE stay off (see build/config/tapas.fragment).
+# the build; CAKE stays off and the board selects BBRv3 instead of BBRv1 (see
+# configs/tapas.fragment).
 
 # ipset, used by firewall managers and by several root implementations.
 CONFIG_IP_SET=m
