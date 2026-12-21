@@ -47,7 +47,7 @@ Signed-off-by: onurbbr <onurbuber@engineer.com>
  .../platform/msm/ipa/ipa_clients/ipa_eth.c    |  13 +-
  .../platform/msm/ipa/ipa_clients/ipa_gsb.c    |   2 +-
  .../msm/ipa/ipa_clients/ipa_mhi_client.c      |   2 +-
- .../platform/msm/ipa/ipa_clients/ipa_usb.c    | 111 +++++++++++++++++++
+ .../platform/msm/ipa/ipa_clients/ipa_usb.c    | 120 ++++++++++++++
  .../platform/msm/ipa/ipa_clients/ipa_wdi3.c   |   6 +-
  .../platform/msm/ipa/ipa_clients/ipa_wigig.c  |   8 +-
  .../platform/msm/ipa/ipa_clients/rndis_ipa.c  |  18 +-
@@ -78,7 +78,7 @@ Signed-off-by: onurbbr <onurbuber@engineer.com>
  tree/ipanat/src/ipa_table.c                   |   2 +-
  tree/kernel-tests/Logger.h                    |   2 +-
  tree/kernel-tests/TestsUtils.h                |   2 +-
- 40 files changed, 660 insertions(+), 155 deletions(-)
+ 40 files changed, 669 insertions(+), 155 deletions(-)
  create mode 100644 tree/drivers/platform/msm/ipa/ipa_v3/ipa_fmwk.c
 
 diff --git a/tree/drivers/platform/msm/Kbuild b/tree/drivers/platform/msm/Kbuild
@@ -390,10 +390,10 @@ index 5742cf7..9479dc8 100644
  	return mhi_dma_provide_ops(&ipa_dma_mhi_driver_ops);
  }
 diff --git a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
-index ac79836..21ad78c 100644
+index ac79836..2e7a8b9 100644
 --- a/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
 +++ b/tree/drivers/platform/msm/ipa/ipa_clients/ipa_usb.c
-@@ -2670,6 +2670,113 @@ static bool ipa_usb_is_teth_prot_connected_internal(enum ipa_usb_teth_prot usb_t
+@@ -2670,6 +2670,122 @@ static bool ipa_usb_is_teth_prot_connected_internal(enum ipa_usb_teth_prot usb_t
  	return false;
  }
  
@@ -421,8 +421,8 @@ index ac79836..21ad78c 100644
 +		int (*ipa_usb_notify_cb)(enum ipa_usb_notify_event, void *),
 +		void *user_data);
 +	int (*xdci_connect)
-+		(struct f_gsi_ipa_usb_xdci_chan_params *ul_chan_params,
-+		struct f_gsi_ipa_usb_xdci_chan_params *dl_chan_params,
++		(struct ipa_usb_xdci_chan_params *ul_chan_params,
++		struct ipa_usb_xdci_chan_params *dl_chan_params,
 +		struct ipa_req_chan_out_params *ul_out_params,
 +		struct ipa_req_chan_out_params *dl_out_params,
 +		struct ipa_usb_xdci_connect_params *connect_params);
@@ -468,20 +468,29 @@ index ac79836..21ad78c 100644
 +	dst->sgt_data_buff = src->sgt_data_buff;
 +}
 +
++/*
++ * kCFI hashes the prototype, struct tags included, so it has to name
++ * ipa_usb_xdci_chan_params exactly as usb_f_gsi does. The objects behind the
++ * pointers use usb_f_gsi's layout, described here by f_gsi_ipa_usb_xdci_chan_params.
++ */
 +static int f_gsi_xdci_connect_adapter(
-+	struct f_gsi_ipa_usb_xdci_chan_params *ul_chan_params,
-+	struct f_gsi_ipa_usb_xdci_chan_params *dl_chan_params,
++	struct ipa_usb_xdci_chan_params *ul_chan_params,
++	struct ipa_usb_xdci_chan_params *dl_chan_params,
 +	struct ipa_req_chan_out_params *ul_out_params,
 +	struct ipa_req_chan_out_params *dl_out_params,
 +	struct ipa_usb_xdci_connect_params *connect_params)
 +{
++	const struct f_gsi_ipa_usb_xdci_chan_params *ul_src =
++		(const void *)ul_chan_params;
++	const struct f_gsi_ipa_usb_xdci_chan_params *dl_src =
++		(const void *)dl_chan_params;
 +	struct ipa_usb_xdci_chan_params ul_full;
 +	struct ipa_usb_xdci_chan_params dl_full;
 +
 +	if (ul_chan_params)
-+		f_gsi_convert_chan_params(ul_chan_params, &ul_full, true);
++		f_gsi_convert_chan_params(ul_src, &ul_full, true);
 +	if (dl_chan_params)
-+		f_gsi_convert_chan_params(dl_chan_params, &dl_full, false);
++		f_gsi_convert_chan_params(dl_src, &dl_full, false);
 +	return ipa_usb_xdci_connect_internal(
 +		ul_chan_params ? &ul_full : NULL,
 +		dl_chan_params ? &dl_full : NULL,
@@ -507,7 +516,7 @@ index ac79836..21ad78c 100644
  int ipa3_usb_init(void)
  {
  	int i;
-@@ -2737,6 +2844,8 @@ int ipa3_usb_init(void)
+@@ -2737,6 +2853,8 @@ int ipa3_usb_init(void)
  	if (ipa_fmwk_register_ipa_usb(&funcs)) {
  		pr_err("failed to register ipa_usb APIs\n");
  	}
@@ -516,7 +525,7 @@ index ac79836..21ad78c 100644
  
  	pr_info("exit: IPA_USB init success!\n");
  
-@@ -2752,6 +2861,8 @@ void ipa3_usb_exit(void)
+@@ -2752,6 +2870,8 @@ void ipa3_usb_exit(void)
  {
  	IPA_USB_DBG_LOW("IPA_USB exit\n");
  
