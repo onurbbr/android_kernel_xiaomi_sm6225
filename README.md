@@ -50,6 +50,7 @@ subsystem was used rather than merely linked in.
 | Infrared | Working | the consumer IR LED on the Geni SPI bus, driven through `spidev` and the vendor SPI controller |
 | Power and charging | Working | PMIC shutdown type, charger and fuel gauge; power off stays off |
 | USB, fastbootd and recovery | Working | USB and fastbootd enumerate the device; recovery boots |
+| USB tethering | Working | RNDIS through `usb_f_gsi` over the IPA data path (`ipa_clientsm`, `ipam`), with the kCFI-matched xdci connect adapter in `dataipa` |
 | Audio and SmartPA | Working | playback and capture through the `aw87xxx`, `sipa_dlkm` (SIA81xx) and `fs1815_dlkm` (FourSemi FS1815) SmartPA drivers and the bolero/lpass-cdc codecs; SIPA and FS1815 are powered from the wcd937x AUX DAPM path |
 | Camera and video | Working | `camera.ko`, `msm_video`, `msm-mmrm` and the graphics modules |
 | WLAN, BT and FM | Working | `qca_cld3_wlan`, `wlan_firmware_service`, the bt-kernel stack and FM radio |
