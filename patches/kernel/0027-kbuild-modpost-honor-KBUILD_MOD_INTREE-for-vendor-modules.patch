@@ -1,0 +1,32 @@
+From 2bb38428a7d28253c7d3fd037b12ad837db457e2 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 03:27:44 +0300
+Subject: [PATCH] kbuild: modpost: honor KBUILD_MOD_INTREE for vendor modules
+
+The 7.3 vendor module build marks external modules as intree when
+KBUILD_MOD_INTREE is exported, matching the proven 7.3.11 build so the
+modules carry MODULE_INFO(intree, "Y") and the kernel does not taint O on
+load.  Restore the getenv("KBUILD_MOD_INTREE") check in modpost and the
+stdlib include it needs.
+
+diff --git a/scripts/mod/modpost.c b/scripts/mod/modpost.c
+index 45c08b7..d706ded 100644
+--- a/scripts/mod/modpost.c
++++ b/scripts/mod/modpost.c
+@@ -15,6 +15,7 @@
+ #include <elf.h>
+ #include <fnmatch.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <ctype.h>
+ #include <string.h>
+ #include <limits.h>
+@@ -1892,7 +1893,7 @@ static void add_header(struct buffer *b, struct module *mod)
+ 	buf_printf(b, "\t.arch = MODULE_ARCH_INIT,\n");
+ 	buf_printf(b, "};\n");
+ 
+-	if (!external_module)
++	if (!external_module || getenv("KBUILD_MOD_INTREE"))
+ 		buf_printf(b, "\nMODULE_INFO(intree, \"Y\");\n");
+ 
+ 	if (module_scmversion[0] != '\0')

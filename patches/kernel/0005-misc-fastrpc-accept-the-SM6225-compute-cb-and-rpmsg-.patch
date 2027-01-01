@@ -1,0 +1,72 @@
+From 960c8a82828a78b9833f7ac62d5d8d9742586fda Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Wed, 30 Dec 2026 23:19:07 +0300
+Subject: [PATCH 05/27] misc: fastrpc: accept the SM6225 compute-cb and rpmsg
+ nodes
+
+The SM6225 vendor device tree describes the fastrpc compute context
+banks as qcom,msm-fastrpc-compute-cb and the glink transport as
+qcom,msm-fastrpc-rpmsg / qcom,msm_fastrpc_rpmsg, with rpmsg channel
+names fastrpcglink-apps-dsp and fastrpcglink-apps-ce.  Match those
+compatibles and channel IDs, fall back to the default SoC data and the
+adsp domain when the node has no SoC data or label, and look the label
+up on the parent node when the rpmsg device has none.
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index adc6f850e..02fc82131 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -2408,6 +2408,7 @@ static void fastrpc_cb_remove(struct platform_device *pdev)
+ 
+ static const struct of_device_id fastrpc_match_table[] = {
+ 	{ .compatible = "qcom,fastrpc-compute-cb" },
++	{ .compatible = "qcom,msm-fastrpc-compute-cb" },
+ 	{ }
+ };
+ 
+@@ -2551,13 +2552,16 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+ 	bool secure_dsp;
+ 	unsigned int vmids[FASTRPC_MAX_VMIDS];
+ 	const struct fastrpc_soc_data *soc_data;
++	struct device_node *np;
+ 
+-	soc_data = device_get_match_data(rdev);
++	soc_data = device_get_match_data(rdev) ?: &default_soc_data;
+ 
+-	err = of_property_read_string(rdev->of_node, "label", &domain);
++	np = rdev->of_node ? rdev->of_node : (rdev->parent ? rdev->parent->of_node : NULL);
++	err = np ? of_property_read_string(np, "label", &domain) : -EINVAL;
+ 	if (err) {
+-		dev_info(rdev, "FastRPC Domain not specified in DT\n");
+-		return err;
++		dev_info(rdev, "FastRPC DT label absent, defaulting to adsp domain\n");
++		domain = "adsp";
++		err = 0;
+ 	}
+ 
+ 	domain_id = fastrpc_get_domain_id(domain);
+@@ -2784,14 +2788,24 @@ static int fastrpc_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
+ static const struct of_device_id fastrpc_rpmsg_of_match[] = {
+ 	{ .compatible = "qcom,kaanapali-fastrpc", .data = &kaanapali_soc_data },
+ 	{ .compatible = "qcom,fastrpc", .data = &default_soc_data },
++	{ .compatible = "qcom,msm-fastrpc-rpmsg", .data = &default_soc_data },
++	{ .compatible = "qcom,msm_fastrpc_rpmsg", .data = &default_soc_data },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, fastrpc_rpmsg_of_match);
+ 
++static const struct rpmsg_device_id fastrpc_rpmsg_id_table[] = {
++	{ "fastrpcglink-apps-dsp" },
++	{ "fastrpcglink-apps-ce" },
++	{ }
++};
++MODULE_DEVICE_TABLE(rpmsg, fastrpc_rpmsg_id_table);
++
+ static struct rpmsg_driver fastrpc_driver = {
+ 	.probe = fastrpc_rpmsg_probe,
+ 	.remove = fastrpc_rpmsg_remove,
+ 	.callback = fastrpc_rpmsg_callback,
++	.id_table = fastrpc_rpmsg_id_table,
+ 	.drv = {
+ 		.name = "qcom,fastrpc",
+ 		.of_match_table = fastrpc_rpmsg_of_match,

@@ -1,0 +1,75 @@
+From 209a39d5604f8fc96ba6348a22ba7ee721553aee Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Wed, 30 Dec 2026 23:20:03 +0300
+Subject: [PATCH 15/27] tty: serial: qcom_geni_serial: handle console ports
+ across suspend
+
+The device tree describes a non-UART GENI SE port as a console, so the
+GENI serial driver probes it and registers a tty that cannot work.  Skip
+non-UART console ports with -ENODEV.
+
+Also fix console resume: a console port that was not registered returns
+early, and a runtime-suspended console port is temporarily resumed around
+uart_resume_port() and then suspended again instead of touching clocked
+off registers.
+
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index dbb1bb716..04aa319ba 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -2015,6 +2015,21 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
+ 		goto error;
+ 	}
+ 
++	if (data->console) {
++		u32 proto = geni_se_read_proto(&port->se);
++
++		if (proto != GENI_SE_UART && proto != GENI_SE_INVALID_PROTO) {
++			dev_info(uport->dev,
++				 "Skipping non-UART GENI console port (proto=%d)\n",
++				 proto);
++			pm_runtime_put_sync(uport->dev);
++			uport->private_data = NULL;
++			uport->dev = NULL;
++			ret = -ENODEV;
++			goto error;
++		}
++	}
++
+ 	ret = uart_add_one_port(drv, uport);
+ 	pm_runtime_put(uport->dev);
+ 	if (ret)
+@@ -2121,6 +2136,7 @@ static int qcom_geni_serial_resume(struct device *dev)
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
++	bool temporarily_resumed = false;
+ 
+ 	if (console_suspend_enabled || !uart_console(uport)) {
+ 		ret = pm_runtime_force_resume(dev);
+@@ -2134,11 +2150,25 @@ static int qcom_geni_serial_resume(struct device *dev)
+ 			return ret;
+ 	}
+ 
++	if (uart_console(uport) && !uart_console_registered(uport))
++		return 0;
++
++	if (pm_runtime_status_suspended(dev) && uart_console(uport)) {
++		ret = qcom_geni_serial_runtime_resume(dev);
++		if (ret)
++			return ret;
++		temporarily_resumed = true;
++	}
++
+ 	ret = uart_resume_port(private_data->drv, uport);
+ 	if (uart_console(uport)) {
+ 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
+ 		geni_icc_set_bw(&port->se);
+ 	}
++
++	if (temporarily_resumed)
++		qcom_geni_serial_runtime_suspend(dev);
++
+ 	return ret;
+ }
+ 

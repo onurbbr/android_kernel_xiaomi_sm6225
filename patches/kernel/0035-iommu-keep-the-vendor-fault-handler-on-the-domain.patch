@@ -1,0 +1,61 @@
+From f69fec9e8fed05fd404c5d834c81dd9f6747a821 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 11:40:33 +0300
+Subject: [PATCH] iommu: keep the vendor fault handler on the domain
+
+Fixes around the Android vendor data slot that some out-of-tree drivers
+use for an IOMMU fault handler:
+
+  - restore the ANDROID_VENDOR_DATA_ARRAY(1, 2) slot in struct
+    iommu_domain that Linux 7.3 no longer carries;
+  - a newly allocated domain must not inherit a stale handler from
+    whatever allocated it, so clear the slot on init;
+  - when no handler was installed through iommu_set_fault_handler(), the
+    fault path has to dispatch to the one in the vendor slot rather than
+    reporting the fault unhandled.
+
+Signed-off-by: onurbbr <onurbuber@engineer.com>
+
+diff --git a/drivers/iommu/iommu.c b/drivers/iommu/iommu.c
+index 74299bf5e..e09aa953f 100644
+--- a/drivers/iommu/iommu.c
++++ b/drivers/iommu/iommu.c
+@@ -2069,6 +2069,7 @@ EXPORT_SYMBOL_GPL(iommu_set_fault_handler);
+ static void iommu_domain_init(struct iommu_domain *domain, unsigned int type,
+ 			      const struct iommu_ops *ops)
+ {
++	android_init_vendor_data(domain, 1);	/* no stale fault handler in a new domain */
+ 	domain->type = type;
+ 	domain->owner = ops;
+ 	if (!domain->ops)
+@@ -3018,6 +3019,10 @@ int report_iommu_fault(struct iommu_domain *domain, struct device *dev,
+ 	if (domain->handler)
+ 		ret = domain->handler(domain, dev, iova, flags,
+ 						domain->handler_token);
++	else if (domain->android_vendor_data1[0])	/* set by iommu_set_fault_handler() */
++		ret = ((iommu_fault_handler_t)(uintptr_t)domain->android_vendor_data1[0])(
++			domain, dev, iova, flags,
++			(void *)(uintptr_t)domain->android_vendor_data1[1]);
+ 
+ 	trace_io_page_fault(dev, iova, flags);
+ 	return ret;
+diff --git a/include/linux/iommu.h b/include/linux/iommu.h
+index 95683b5dc..b21b3ef69 100644
+--- a/include/linux/iommu.h
++++ b/include/linux/iommu.h
+@@ -7,6 +7,7 @@
+ #ifndef __LINUX_IOMMU_H
+ #define __LINUX_IOMMU_H
+ 
++#include <linux/android_vendor.h>
+ #include <linux/scatterlist.h>
+ #include <linux/device.h>
+ #include <linux/types.h>
+@@ -248,6 +249,7 @@ struct iommu_domain {
+ 			struct list_head next;
+ 		};
+ 	};
++	ANDROID_VENDOR_DATA_ARRAY(1, 2);
+ };
+ 
+ static inline bool iommu_is_dma_domain(struct iommu_domain *domain)

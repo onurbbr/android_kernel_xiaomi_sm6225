@@ -1,0 +1,29 @@
+From 8a42e64f3a13e39d4c49aee1c9d05bc1ab6c070f Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 11:58:26 +0300
+Subject: [PATCH] gpio: drop the shared GPIO proxy from the arm64 GKI config
+
+ACK 7.3.6's GKI_HIDDEN_GPIO_CONFIGS selects HAVE_SHARED_GPIOS on arm64,
+which turns on CONFIG_GPIO_SHARED and CONFIG_GPIO_SHARED_PROXY.  The
+shared-GPIO scanner then treats every GPIO referenced from more than one
+DT node as shared and claims the line with the "shared" label, making it
+unavailable to legacy gpio_request() consumers.
+
+On tapas both panel nodes reference the same platform reset GPIO, so the
+vendor display driver's gpio_request() fails with -EBUSY (-16) and
+msm_drm never binds; the touch driver fails the same way.  The proven 7.3
+build of this board did not enable the shared GPIO framework, so drop
+the select.
+
+diff --git a/init/Kconfig.gki b/init/Kconfig.gki
+index 6bad3d6..1aab043 100644
+--- a/init/Kconfig.gki
++++ b/init/Kconfig.gki
+@@ -97,7 +97,6 @@ config GKI_HIDDEN_GPIO_CONFIGS
+ 	select GPIO_PL061 if (HAS_IOMEM && ARM_AMBA && GPIOLIB)
+ 	select GPIO_SWNODE_UNDEFINED if (X86)
+ 	select GPIOLIB_IRQCHIP if (GPIOLIB && X86)
+-	select HAVE_SHARED_GPIOS if (ARM64)
+ 	select GENERIC_PINCTRL if (PINCTRL && X86)
+ 	help
+ 	  Dummy config option used to enable hidden GPIO configs.

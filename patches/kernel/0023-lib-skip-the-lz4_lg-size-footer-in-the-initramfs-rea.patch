@@ -1,0 +1,36 @@
+From 2b11ffe8ad1c2b28909d2eba4a0ca9cab67e8734 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Wed, 30 Dec 2026 23:20:05 +0300
+Subject: [PATCH 24/27] lib: skip the lz4_lg size footer in the initramfs
+ reader
+
+The bootloader hands some images over compressed with the vendor lz4
+variant, whose stream ends in a 4-byte little-endian uncompressed size
+instead of the next stream's magic. The reader took that footer for the
+next stream's length and stopped, so anything after the first member of
+a lz4_lg boot image was never unpacked.
+
+Recognise the footer, skip it and re-check for a following member.
+
+diff --git a/lib/decompress_unlz4.c b/lib/decompress_unlz4.c
+index 86e9aaec0..e61767d07 100644
+--- a/lib/decompress_unlz4.c
++++ b/lib/decompress_unlz4.c
+@@ -133,6 +133,17 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
+ 			goto exit_3;
+ 		}
+ 
++		if (!fill && (size == 4 ||
++			      (size >= 8 &&
++			       get_unaligned_le32(inp + 4) == ARCHIVE_MAGICNUMBER))) {
++			/* Skip 4-byte lz4_lg uncompressed-size footer before EOF or next cpio */
++			inp += 4;
++			size -= 4;
++			if (posp)
++				*posp += 4;
++			continue;
++		}
++
+ 		if (posp)
+ 			*posp += 4;
+ 
