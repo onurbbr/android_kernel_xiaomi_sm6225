@@ -1,0 +1,3 @@
+# stock-config has no Kconfig fragment of its own: the asset it installs is
+# a complete configuration, and this file exists only so the feature layout
+# is uniform across patches/features.
