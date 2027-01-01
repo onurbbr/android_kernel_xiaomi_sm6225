@@ -1,0 +1,280 @@
+#!/sbin/sh
+# CronoxRemix Kernel Auto-Backup Restore Backend (Recovery flashable ZIP)
+
+OUTFD="$2"
+ZIPFILE="$3"
+
+RHOME=/tmp/cronox_restore
+BB="$RHOME/tools/busybox"
+LPTOOLS="$RHOME/tools/lptools_static"
+
+ui_print() {
+  until [ ! "$1" ]; do
+    echo "ui_print $1
+      ui_print" >> "/proc/self/fd/$OUTFD"
+    shift
+  done
+}
+
+abort() {
+  ui_print " "
+  ui_print "! ERROR: $1"
+  ui_print "! Restore aborted."
+  rm -rf "$RHOME"
+  exit 1
+}
+
+# Prefer system/recovery binaries; fall back to bundled busybox applets.
+bb_run() {
+  local cmd="$1"
+  shift
+  if command -v "$cmd" >/dev/null 2>&1; then
+    "$cmd" "$@"
+  elif [ -x "$BB" ]; then
+    "$BB" "$cmd" "$@"
+  else
+    abort "Missing required applet: $cmd"
+  fi
+}
+
+find_slot() {
+  local slot
+  slot=$(getprop ro.boot.slot_suffix 2>/dev/null)
+  [ -n "$slot" ] || slot=$(grep -o 'androidboot.slot_suffix=[^ ]*' /proc/cmdline 2>/dev/null | head -n1 | cut -d= -f2)
+  [ -n "$slot" ] || slot=$(sed -n 's/.*androidboot\.slot_suffix *= *"\([^"]*\)".*/\1/p' /proc/bootconfig 2>/dev/null | head -n1)
+  if [ -z "$slot" ]; then
+    slot=$(getprop ro.boot.slot 2>/dev/null)
+    [ -n "$slot" ] && slot="_$slot"
+  fi
+  [ "$slot" = "normal" ] && slot=""
+  echo "$slot"
+}
+
+resolve_block_dev() {
+  local name="$1" cand
+  for cand in "/dev/block/by-name/$name" "/dev/block/bootdevice/by-name/$name"; do
+    if [ -e "$cand" ]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+umount_vdlkm_mounts() {
+  local d="$1" r="$2" mp
+  for mp in /vendor_dlkm /mnt/vendor/vendor_dlkm /vendor/lib/modules $(awk -v dev="$d" -v real="$r" '$1==dev || $1==real {print $2}' /proc/mounts 2>/dev/null); do
+    if mount | grep -q " $mp "; then
+      umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
+    fi
+  done
+}
+
+restore_vdlkm_img() {
+  local vdlkm_name="$1" img="$2" exp_bytes="$3" exp_sha="$4"
+  local vdlkm_dev="/dev/block/mapper/$vdlkm_name"
+  local vdlkm_real super_dev super_real got_sha part_bytes
+  local lp_bin gmagic mmax slots lp_blocks extents try_slots s try_s
+  local base magic hdrsz poff pcnt psz eoff esz tbase i o pname fext next j eo
+  local nsec ttype tdata img_blk_off rem_bytes ext start_sec len_sec seek_4k ext_4k need_4k write_4k
+
+  super_dev=$(resolve_block_dev super || true)
+  [ -n "$super_dev" ] && super_real=$(readlink -f "$super_dev" 2>/dev/null || echo "$super_dev")
+
+  vdlkm_real=$(readlink -f "$vdlkm_dev" 2>/dev/null || echo "$vdlkm_dev")
+  umount_vdlkm_mounts "$vdlkm_dev" "$vdlkm_real"
+
+  [ -x "$LPTOOLS" ] || abort "Missing bundled lptools_static for $vdlkm_name!"
+  "$LPTOOLS" unmap "$vdlkm_name" >/dev/null 2>&1 || true
+  [ -n "$super_dev" ] && bb_run blockdev --setrw "$super_dev" 2>/dev/null || true
+  [ -n "$super_real" ] && bb_run blockdev --setrw "$super_real" 2>/dev/null || true
+
+  if ! "$LPTOOLS" resize "$vdlkm_name" "$exp_bytes" >/dev/null 2>&1; then
+    "$LPTOOLS" create "$vdlkm_name" "$exp_bytes" >/dev/null 2>&1 || true
+  fi
+  "$LPTOOLS" map "$vdlkm_name" >/dev/null 2>&1 || true
+  [ -e "$vdlkm_dev" ] || abort "Cannot find $vdlkm_dev after resize/map!"
+
+  part_bytes=$(bb_run blockdev --getsize64 "$vdlkm_dev" 2>/dev/null || echo 0)
+  [ "$part_bytes" -ge "$exp_bytes" ] || abort "$vdlkm_name ($part_bytes B) is smaller than backup ($exp_bytes B)!"
+
+  vdlkm_real=$(readlink -f "$vdlkm_dev" 2>/dev/null || echo "$vdlkm_dev")
+  umount_vdlkm_mounts "$vdlkm_dev" "$vdlkm_real"
+  bb_run blockdev --setrw "$vdlkm_dev" 2>/dev/null || true
+  bb_run blockdev --setrw "$vdlkm_real" 2>/dev/null || true
+
+  if dd if="$img" of="$vdlkm_dev" bs=4096 conv=fsync 2>/dev/null; then
+    sync
+    got_sha=$(bb_run head -c "$exp_bytes" "$vdlkm_dev" | bb_run sha256sum | awk '{print $1}')
+    if [ "$got_sha" = "$exp_sha" ]; then
+      ui_print "  Restored $vdlkm_name OK (sha256 verified)"
+      return 0
+    fi
+  fi
+
+  ui_print "  Mapper is readonly; restoring $vdlkm_name extents directly to super..."
+  [ -n "$super_dev" ] || abort "Cannot locate super block device!"
+
+  lp_bin="$RHOME/lpmeta.bin"
+  dd if="$super_dev" bs=4096 skip=1 count=1 of="$lp_bin" 2>/dev/null || abort "Failed reading super geometry!"
+  gmagic=$(od -An -tu4 -j 0 -N 4 "$lp_bin" | awk '{print $1}')
+  [ "$gmagic" = "1634485351" ] || abort "Invalid super LibLP magic: $gmagic"
+  mmax=$(od -An -tu4 -j 40 -N 4 "$lp_bin" | awk '{print $1}')
+  slots=$(od -An -tu4 -j 44 -N 4 "$lp_bin" | awk '{print $1}')
+  lp_blocks=$(( (8192 + slots * mmax + 4095) / 4096 ))
+  dd if="$super_dev" bs=4096 skip=1 count="$lp_blocks" of="$lp_bin" 2>/dev/null || abort "Failed reading super metadata!"
+
+  extents=""
+  try_slots=""
+  case "$vdlkm_name" in
+    *_a) s=0 ;;
+    *_b) s=1 ;;
+    *) s=0 ;;
+  esac
+  try_slots="$s"
+  i=0
+  while [ "$i" -lt "$slots" ]; do
+    [ "$i" = "$s" ] || try_slots="$try_slots $i"
+    i=$((i + 1))
+  done
+
+  for try_s in $try_slots; do
+    base=$((8192 + try_s * mmax))
+    magic=$(od -An -tu4 -j "$base" -N 4 "$lp_bin" | awk '{print $1}')
+    [ "$magic" = "1095520304" ] || continue
+    hdrsz=$(od -An -tu4 -j $((base + 8)) -N 4 "$lp_bin" | awk '{print $1}')
+    poff=$(od -An -tu4 -j $((base + 80)) -N 4 "$lp_bin" | awk '{print $1}')
+    pcnt=$(od -An -tu4 -j $((base + 84)) -N 4 "$lp_bin" | awk '{print $1}')
+    psz=$(od -An -tu4 -j $((base + 88)) -N 4 "$lp_bin" | awk '{print $1}')
+    eoff=$(od -An -tu4 -j $((base + 92)) -N 4 "$lp_bin" | awk '{print $1}')
+    esz=$(od -An -tu4 -j $((base + 100)) -N 4 "$lp_bin" | awk '{print $1}')
+    tbase=$((base + hdrsz))
+    i=0
+    while [ "$i" -lt "$pcnt" ]; do
+      o=$((tbase + poff + i * psz))
+      pname=$(dd if="$lp_bin" bs=1 skip="$o" count=36 2>/dev/null | tr -d '\000')
+      if [ "$pname" = "$vdlkm_name" ]; then
+        fext=$(od -An -tu4 -j $((o + 40)) -N 4 "$lp_bin" | awk '{print $1}')
+        next=$(od -An -tu4 -j $((o + 44)) -N 4 "$lp_bin" | awk '{print $1}')
+        if [ "$next" -gt 0 ]; then
+          j=0
+          while [ "$j" -lt "$next" ]; do
+            eo=$((tbase + eoff + (fext + j) * esz))
+            set -- $(od -An -tu4 -j "$eo" -N 24 "$lp_bin")
+            nsec=$(($1 + $2 * 4294967296))
+            ttype=$3
+            tdata=$(($4 + $5 * 4294967296))
+            [ "$ttype" = "0" ] || abort "Non-linear extent type ($ttype) in $vdlkm_name!"
+            extents="$extents $tdata:$nsec"
+            j=$((j + 1))
+          done
+          break 2
+        fi
+      fi
+      i=$((i + 1))
+    done
+  done
+  rm -f "$lp_bin"
+  [ -n "$extents" ] || abort "Could not locate $vdlkm_name extents in super!"
+
+  "$LPTOOLS" unmap "$vdlkm_name" >/dev/null 2>&1 || true
+  img_blk_off=0
+  rem_bytes="$exp_bytes"
+  for ext in $extents; do
+    [ "$rem_bytes" -le 0 ] && break
+    start_sec=${ext%%:*}
+    len_sec=${ext##*:}
+    seek_4k=$((start_sec / 8))
+    ext_4k=$((len_sec / 8))
+    need_4k=$(((rem_bytes + 4095) / 4096))
+    write_4k="$ext_4k"
+    [ "$need_4k" -lt "$write_4k" ] && write_4k="$need_4k"
+    dd if="$img" of="$super_dev" bs=4096 skip="$img_blk_off" seek="$seek_4k" count="$write_4k" conv=fsync 2>/dev/null || abort "Failed writing $vdlkm_name extent to super!"
+    img_blk_off=$((img_blk_off + write_4k))
+    rem_bytes=$((rem_bytes - write_4k * 4096))
+  done
+  sync
+  [ "$rem_bytes" -le 0 ] || abort "Ran out of $vdlkm_name extents before EOF!"
+  "$LPTOOLS" map "$vdlkm_name" >/dev/null 2>&1 || abort "lptools map $vdlkm_name failed!"
+  got_sha=$(bb_run head -c "$exp_bytes" "$vdlkm_dev" | bb_run sha256sum | awk '{print $1}')
+  [ "$got_sha" = "$exp_sha" ] || abort "$vdlkm_name SHA256 mismatch after restore ($got_sha != $exp_sha)!"
+  ui_print "  Restored $vdlkm_name via super OK (sha256 verified)"
+}
+
+ui_print "========================================"
+ui_print " CronoxRemix Kernel Auto-Backup Restore "
+ui_print "========================================"
+
+rm -rf "$RHOME"
+mkdir -p "$RHOME" || abort "Cannot create $RHOME!"
+unzip -oq "$ZIPFILE" -d "$RHOME" || abort "Failed unpacking backup zip!"
+[ -x "$BB" ] && chmod 755 "$BB"
+[ -x "$LPTOOLS" ] && chmod 755 "$LPTOOLS"
+
+[ -f "$RHOME/backup.meta" ] || abort "Missing backup.meta!"
+[ -f "$RHOME/backup.manifest" ] || abort "Missing backup.manifest!"
+. "$RHOME/backup.meta"
+
+DEV_PROP=""
+for p in ro.product.device ro.build.product ro.product.vendor.device; do
+  DEV_PROP=$(getprop "$p" 2>/dev/null || true)
+  [ -n "$DEV_PROP" ] && break
+done
+case "$DEV_PROP" in
+  *tapas*|*topaz*|"") ;;
+  *) abort "Wrong device ($DEV_PROP)! This backup is for tapas/topaz." ;;
+esac
+
+CUR_SLOT=$(find_slot)
+ui_print "- Backup created : ${CREATED:-unknown}"
+ui_print "- Backup slot    : ${BACKUP_SLOT:-unknown} (current active slot: ${CUR_SLOT:-unknown})"
+ui_print "- Verifying backed-up images before writing..."
+
+while IFS='|' read -r PART SUFFIX RAW_BYTES RAW_SHA GZ_FILE; do
+  [ -n "$PART" ] || continue
+  GZ_PATH="$RHOME/images/$GZ_FILE"
+  [ -f "$GZ_PATH" ] || abort "Missing backup image: $GZ_FILE"
+  GOT_BYTES=$(bb_run gzip -dc "$GZ_PATH" | wc -c | awk '{print $1}')
+  GOT_SHA=$(bb_run gzip -dc "$GZ_PATH" | bb_run sha256sum | awk '{print $1}')
+  [ "$GOT_BYTES" = "$RAW_BYTES" ] || abort "$GZ_FILE size mismatch ($GOT_BYTES != $RAW_BYTES)"
+  [ "$GOT_SHA" = "$RAW_SHA" ] || abort "$GZ_FILE SHA256 mismatch ($GOT_SHA != $RAW_SHA)"
+  ui_print "  Verified ${PART}${SUFFIX} (${RAW_BYTES} B)"
+done < "$RHOME/backup.manifest"
+
+ui_print "- Restoring partitions..."
+while IFS='|' read -r PART SUFFIX RAW_BYTES RAW_SHA GZ_FILE; do
+  [ -n "$PART" ] || continue
+  GZ_PATH="$RHOME/images/$GZ_FILE"
+  TARGET="${PART}${SUFFIX}"
+
+  if [ "$PART" = "vendor_dlkm" ]; then
+    bb_run gzip -dc "$GZ_PATH" > "$RHOME/cur_vdlkm.img" || abort "Failed decompressing $GZ_FILE"
+    restore_vdlkm_img "$TARGET" "$RHOME/cur_vdlkm.img" "$RAW_BYTES" "$RAW_SHA"
+    rm -f "$RHOME/cur_vdlkm.img"
+    continue
+  fi
+
+  DEV=$(resolve_block_dev "$TARGET" || true)
+  [ -n "$DEV" ] || abort "Block device not found for $TARGET!"
+  bb_run blockdev --setrw "$DEV" 2>/dev/null || true
+
+  TMP_FREE_KB=$(df -Pk "$RHOME" 2>/dev/null | awk 'NR>1{val=$(NF-2)} END{print val+0}')
+  NEED_KB=$((RAW_BYTES / 1024 + 16384))
+  if [ "${TMP_FREE_KB:-0}" -ge "$NEED_KB" ]; then
+    bb_run gzip -dc "$GZ_PATH" > "$RHOME/cur_part.img" || abort "Failed decompressing $GZ_FILE"
+    BS_VAL=1048576
+    [ "$RAW_BYTES" -lt 1048576 ] && BS_VAL=4096
+    dd if="$RHOME/cur_part.img" of="$DEV" bs="$BS_VAL" conv=fsync 2>/dev/null || abort "Failed flashing $TARGET!"
+    rm -f "$RHOME/cur_part.img"
+  else
+    bb_run gzip -dc "$GZ_PATH" | dd of="$DEV" bs=4096 conv=fsync 2>/dev/null || abort "Failed streaming $TARGET!"
+  fi
+  sync
+  GOT_SHA=$(bb_run head -c "$RAW_BYTES" "$DEV" | bb_run sha256sum | awk '{print $1}')
+  [ "$GOT_SHA" = "$RAW_SHA" ] || abort "$TARGET readback SHA256 mismatch ($GOT_SHA != $RAW_SHA)!"
+  ui_print "  Restored $TARGET OK (sha256 verified)"
+done < "$RHOME/backup.manifest"
+
+rm -rf "$RHOME"
+ui_print " "
+ui_print "- Restore complete! Reboot to return to your backed-up kernel."
