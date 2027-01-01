@@ -1,0 +1,41 @@
+From a40bf8e897519214ada5636c8560b3173a3a2e89 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 22:51:14 +0300
+Subject: PM: freeze processes for one second, not twenty
+
+Twenty seconds is the mainline timeout for freezing tasks during
+suspend. On a phone nothing legitimately takes that long, and a task stuck
+in uninterruptible sleep holds suspend for the whole window. One second
+covers the normal case; the store handler is disabled so userspace cannot
+put the long timeout back.
+
+diff --git a/kernel/power/main.c b/kernel/power/main.c
+index 0accf8882..9841004ea 100644
+--- a/kernel/power/main.c
++++ b/kernel/power/main.c
+@@ -978,6 +978,9 @@ static ssize_t pm_freeze_timeout_store(struct kobject *kobj,
+ {
+ 	unsigned long val;
+ 
++	/* Don't let anything in Android change the freeze timeout */
++	return n;
++
+ 	if (kstrtoul(buf, 10, &val))
+ 		return -EINVAL;
+ 
+diff --git a/kernel/power/process.c b/kernel/power/process.c
+index fefe7bd59..edeba277d 100644
+--- a/kernel/power/process.c
++++ b/kernel/power/process.c
+@@ -25,7 +25,7 @@
+ /*
+  * Timeout for stopping processes
+  */
+-unsigned int __read_mostly freeze_timeout_msecs = 20 * MSEC_PER_SEC;
++unsigned int __read_mostly freeze_timeout_msecs = MSEC_PER_SEC;
+ 
+ static int try_to_freeze_tasks(bool user_only)
+ {
+-- 
+2.56.1
+

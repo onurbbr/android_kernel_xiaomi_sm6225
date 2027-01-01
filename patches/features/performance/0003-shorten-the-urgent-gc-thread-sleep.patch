@@ -1,0 +1,25 @@
+From 52d612739ccc3e4a8a7524ed72d24cad4db147e4 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Tue, 8 Dec 2026 22:51:13 +0300
+Subject: f2fs: shorten the urgent GC thread sleep
+
+The urgent GC thread sleeps 500 ms between attempts, so a section that
+becomes free just after a pass waits half a second before it is collected.
+50 ms keeps the thread out of the way without delaying reclaim noticeably.
+
+diff --git a/fs/f2fs/gc.h b/fs/f2fs/gc.h
+index b015742fb..90a18b4b0 100644
+--- a/fs/f2fs/gc.h
++++ b/fs/f2fs/gc.h
+@@ -10,7 +10,7 @@
+ 						 * whether IO subsystem is idle
+ 						 * or not
+ 						 */
+-#define DEF_GC_THREAD_URGENT_SLEEP_TIME	500	/* 500 ms */
++#define DEF_GC_THREAD_URGENT_SLEEP_TIME	50	/* 50 ms */
+ #define DEF_GC_THREAD_MIN_SLEEP_TIME	30000	/* milliseconds */
+ #define DEF_GC_THREAD_MAX_SLEEP_TIME	60000
+ #define DEF_GC_THREAD_NOGC_SLEEP_TIME	300000	/* wait 5 min */
+-- 
+2.56.1
+

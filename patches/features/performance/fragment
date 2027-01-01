@@ -1,0 +1,4 @@
+# This feature is source-only. F2FS, whose urgent GC thread it tunes, is
+# already built in by gki_defconfig; the line is here so the variant check
+# and a future defconfig change cannot silently drop it.
+CONFIG_F2FS_FS=y
