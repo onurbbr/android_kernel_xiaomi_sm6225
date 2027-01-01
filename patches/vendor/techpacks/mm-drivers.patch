@@ -1,0 +1,95 @@
+From 4d6216c98c5796ee754b33979f1979bd24d32c56 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 14:16:05 +0300
+Subject: dma-buf: import the 7.3 khaje sync fence helpers
+
+The vendor tree is vendored here as a patch against its upstream drop:
+oppo-source/android_kernel_modules_and_devicetree_oppo_sm6225,
+branch oppo/sm6225_b_16.0, commit c984ff8c, path vendor/qcom/opensource/mm-drivers.
+
+This patch records the local state of mm-drivers: the 3 paths that differ
+from the upstream checkout, including the 7.3 API adaptation, the board
+changes and the k73-to-tapas naming brought forward from
+android_kernel_xiaomi_sm6225_7.3 (7.3.11-legacy); no file outside the
+listed diff is touched.
+
+diff --git a/tree/hw_fence/src/msm_hw_fence.c b/tree/hw_fence/src/msm_hw_fence.c
+index fe6dc52..42a00bd 100644
+--- a/tree/hw_fence/src/msm_hw_fence.c
++++ b/tree/hw_fence/src/msm_hw_fence.c
+@@ -445,19 +445,19 @@ err_exit:
+ 	return rc;
+ }
+ 
+-static int msm_hw_fence_remove(struct platform_device *pdev)
++static void msm_hw_fence_remove(struct platform_device *pdev)
+ {
+ 	HWFNC_DBG_H("+\n");
+ 
+ 	if (!pdev) {
+ 		HWFNC_ERR("null platform dev\n");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	hw_fence_drv_data = dev_get_drvdata(&pdev->dev);
+ 	if (!hw_fence_drv_data) {
+ 		HWFNC_ERR("null driver data\n");
+-		return -EINVAL;
++		return;
+ 	}
+ 
+ 	dev_set_drvdata(&pdev->dev, NULL);
+@@ -466,7 +466,7 @@ static int msm_hw_fence_remove(struct platform_device *pdev)
+ 
+ 	HWFNC_DBG_H("-\n");
+ 
+-	return 0;
++	return;
+ }
+ 
+ static const struct of_device_id msm_hw_fence_dt_match[] = {
+diff --git a/tree/msm_ext_display/src/msm_ext_display.c b/tree/msm_ext_display/src/msm_ext_display.c
+index 57da7fe..9466c07 100644
+--- a/tree/msm_ext_display/src/msm_ext_display.c
++++ b/tree/msm_ext_display/src/msm_ext_display.c
+@@ -638,7 +638,7 @@ end:
+ 	return ret;
+ }
+ 
+-static int msm_ext_disp_remove(struct platform_device *pdev)
++static void msm_ext_disp_remove(struct platform_device *pdev)
+ {
+ 	int ret = 0, id;
+ 	struct msm_ext_disp *ext_disp = NULL;
+@@ -667,7 +667,7 @@ static int msm_ext_disp_remove(struct platform_device *pdev)
+ 	devm_kfree(&ext_disp->pdev->dev, ext_disp);
+ 
+ end:
+-	return ret;
++	return;
+ }
+ 
+ static const struct of_device_id msm_ext_dt_match[] = {
+diff --git a/tree/sync_fence/src/qcom_sync_file.c b/tree/sync_fence/src/qcom_sync_file.c
+index b3ecf4e..890e4a6 100644
+--- a/tree/sync_fence/src/qcom_sync_file.c
++++ b/tree/sync_fence/src/qcom_sync_file.c
+@@ -111,7 +111,7 @@ static struct sync_device *spec_fence_init_locked(struct sync_device *obj, const
+ 	atomic_inc(&obj->device_available);
+ 
+ 	memset(obj->name, 0, NAME_LEN);
+-	strlcpy(obj->name, name, sizeof(obj->name));
++	strscpy(obj->name, name, sizeof(obj->name));
+ 
+ 	return obj;
+ }
+@@ -428,7 +428,7 @@ static int spec_sync_register_device(void)
+ {
+ 	int ret;
+ 
+-	sync_dev.dev_class = class_create(THIS_MODULE, CLASS_NAME);
++	sync_dev.dev_class = class_create(CLASS_NAME);
+ 	if (sync_dev.dev_class == NULL) {
+ 		pr_err("%s: class_create fail.\n", __func__);
+ 		goto res_err;
