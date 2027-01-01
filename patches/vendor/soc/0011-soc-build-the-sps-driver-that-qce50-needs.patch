@@ -1,0 +1,23 @@
+From 42c7627262e309b7fc582b3f7c310faa7ba50cfc Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 20:50:43 +0300
+Subject: [PATCH 10/11] soc: build the sps driver that qce50 needs
+
+
+diff --git a/tree/Kbuild b/tree/Kbuild
+index 833a3ab..94dfc3c 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -810,3 +810,12 @@ obj-m += spi-msm-geni.o
+ spi-msm-geni-y := drivers/spi/spi-msm-geni.o
+ CFLAGS_drivers/spi/spi-msm-geni.o += -I$(M)/drivers/spi -I$(M)/include $(SOC_COMMON_INC)
+ 
++obj-m += sps_drv.o
++sps_drv-y := drivers/soc/qcom/sps/bam.o drivers/soc/qcom/sps/sps.o drivers/soc/qcom/sps/sps_bam.o drivers/soc/qcom/sps/sps_dma.o drivers/soc/qcom/sps/sps_map.o drivers/soc/qcom/sps/sps_mem.o drivers/soc/qcom/sps/sps_rm.o
++CFLAGS_drivers/soc/qcom/sps/bam.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
++CFLAGS_drivers/soc/qcom/sps/sps.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
++CFLAGS_drivers/soc/qcom/sps/sps_bam.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
++CFLAGS_drivers/soc/qcom/sps/sps_dma.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
++CFLAGS_drivers/soc/qcom/sps/sps_map.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
++CFLAGS_drivers/soc/qcom/sps/sps_mem.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
++CFLAGS_drivers/soc/qcom/sps/sps_rm.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)

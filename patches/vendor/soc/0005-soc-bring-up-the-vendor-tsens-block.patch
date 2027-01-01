@@ -1,0 +1,820 @@
+From df2ce51a77b3c39a4329cf070abe6ed183038db3 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 20:50:43 +0300
+Subject: [PATCH 04/11] soc: bring up the vendor tsens block
+
+
+diff --git a/tree/Kbuild b/tree/Kbuild
+index 94dfc3c..44697b5 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -695,9 +695,6 @@ obj-m += qcom-spmi-adc5.o
+ qcom-spmi-adc5-y := drivers/iio/adc/qcom-spmi-adc5.o
+ CFLAGS_drivers/iio/adc/qcom-spmi-adc5.o += -I$(M)/drivers/iio/adc -I$(M)/include $(SOC_COMMON_INC)
+ 
+-obj-m += qcom-spmi-adc-tm5.o
+-qcom-spmi-adc-tm5-y := drivers/thermal/qcom/qcom-spmi-adc-tm5.o
+-CFLAGS_drivers/thermal/qcom/qcom-spmi-adc-tm5.o += -I$(M)/drivers/thermal/qcom -I$(M)/drivers/iio/adc -I$(M)/include
+ 
+ obj-m += qcom-spmi-temp-alarm.o
+ qcom-spmi-temp-alarm-y := drivers/thermal/qcom/qcom-spmi-temp-alarm.o
+@@ -711,9 +708,6 @@ obj-m += bcl_soc.o
+ bcl_soc-y := drivers/thermal/qcom/bcl_soc.o
+ CFLAGS_drivers/thermal/qcom/bcl_soc.o += -I$(M)/drivers/thermal/qcom
+ 
+-obj-m += msm_lmh_dcvs.o
+-msm_lmh_dcvs-y := drivers/thermal/qcom/msm_lmh_dcvs.o
+-CFLAGS_drivers/thermal/qcom/msm_lmh_dcvs.o += -I$(M)/drivers/thermal/qcom
+ 
+ obj-m += lmh_cpu_vdd_cdev.o
+ lmh_cpu_vdd_cdev-y := drivers/thermal/qcom/lmh_cpu_vdd_cdev.o
+@@ -801,21 +795,5 @@ obj-m += msm_memshare.o
+ msm_memshare-y := drivers/soc/qcom/memshare/msm_memshare.o
+ CFLAGS_drivers/soc/qcom/memshare/msm_memshare.o += -I$(M)/drivers/soc/qcom/memshare $(SOC_COMMON_INC)
+ 
+-obj-m += usb_f_gsi.o
+-usb_f_gsi-y := drivers/usb/gadget/function/f_gsi.o drivers/usb/gadget/function/rndis.o
+-CFLAGS_drivers/usb/gadget/function/f_gsi.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
+-CFLAGS_drivers/usb/gadget/function/rndis.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
+-
+-obj-m += spi-msm-geni.o
+-spi-msm-geni-y := drivers/spi/spi-msm-geni.o
+-CFLAGS_drivers/spi/spi-msm-geni.o += -I$(M)/drivers/spi -I$(M)/include $(SOC_COMMON_INC)
+-
+-obj-m += sps_drv.o
+-sps_drv-y := drivers/soc/qcom/sps/bam.o drivers/soc/qcom/sps/sps.o drivers/soc/qcom/sps/sps_bam.o drivers/soc/qcom/sps/sps_dma.o drivers/soc/qcom/sps/sps_map.o drivers/soc/qcom/sps/sps_mem.o drivers/soc/qcom/sps/sps_rm.o
+-CFLAGS_drivers/soc/qcom/sps/bam.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
+-CFLAGS_drivers/soc/qcom/sps/sps.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
+-CFLAGS_drivers/soc/qcom/sps/sps_bam.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
+-CFLAGS_drivers/soc/qcom/sps/sps_dma.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
+-CFLAGS_drivers/soc/qcom/sps/sps_map.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
+-CFLAGS_drivers/soc/qcom/sps/sps_mem.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
+-CFLAGS_drivers/soc/qcom/sps/sps_rm.o += -I$(M)/drivers/soc/qcom/sps $(SOC_COMMON_INC)
++
++
+diff --git a/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c b/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c
+index 3a2bf54..b8a010a 100644
+--- a/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c
++++ b/tree/drivers/soc/qcom/dcvs/qcom_scmi_client.c
+@@ -11,6 +11,7 @@
+ #include <linux/err.h>
+ #include <linux/errno.h>
+ #include <linux/platform_device.h>
++#include <linux/of.h>
+ 
+ static const char * const qcom_scmi_plat_names[NUM_QCOM_SCMI_PLATFORMS] = {
+ 	[QCOM_PLAT_CPUCP]	= "CPUCP",
+@@ -26,16 +27,41 @@ struct qcom_scmi_dev_node {
+ 
+ static struct qcom_scmi_dev_node qcom_scmi_devices[NUM_QCOM_SCMI_PLATFORMS];
+ 
++static bool qcom_scmi_dt_present(void)
++{
++	static const char * const scmi_compats[] = {
++		"arm,scmi",
++		"arm,scmi-smc",
++		"arm,scmi-smc-param",
++		"arm,scmi-virtio",
++	};
++	struct device_node *np;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(scmi_compats); i++) {
++		np = of_find_compatible_node(NULL, NULL, scmi_compats[i]);
++		if (np) {
++			of_node_put(np);
++			return true;
++		}
++	}
++
++	return false;
++}
++
+ struct scmi_device *platform_get_qcom_scmi_device(enum qcom_scmi_platforms plat)
+ {
+ 	struct qcom_scmi_dev_node *node;
+ 
+-	if (plat > NUM_QCOM_SCMI_PLATFORMS)
++	if (plat < QCOM_PLAT_CPUCP || plat >= NUM_QCOM_SCMI_PLATFORMS)
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	node = &qcom_scmi_devices[plat];
+-	if (!node || !node->inited)
++	if (!node || !node->inited) {
++		if (!qcom_scmi_dt_present())
++			return ERR_PTR(-ENODEV);
+ 		return ERR_PTR(-EPROBE_DEFER);
++	}
+ 
+ 	if (!node->scmi_dev || !node->scmi_dev->handle)
+ 		return ERR_PTR(-ENODEV);
+diff --git a/tree/drivers/thermal/mi_thermal_interface.c b/tree/drivers/thermal/mi_thermal_interface.c
+new file mode 100644
+index 0000000..b8d0098
+--- /dev/null
++++ b/tree/drivers/thermal/mi_thermal_interface.c
+@@ -0,0 +1,597 @@
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/slab.h>
++#include <linux/kdev_t.h>
++#include <linux/idr.h>
++#include <linux/thermal.h>
++#include <linux/reboot.h>
++#include <linux/string.h>
++#include <linux/of.h>
++#include <net/netlink.h>
++#include <net/genetlink.h>
++#include <linux/suspend.h>
++#include <linux/cpu_cooling.h>
++#include <linux/soc/qcom/panel_event_notifier.h>
++#include <linux/pm_qos.h>
++#include <linux/cpufreq.h>
++#include <linux/kobject.h>
++#include <linux/kernfs.h>
++#include <linux/workqueue.h>
++#include <linux/power_supply.h>
++
++#include "drivers/thermal/thermal_core.h"
++
++#ifndef PANEL_EVENT_NOTIFIER_CLIENT_THERMAL
++#define PANEL_EVENT_NOTIFIER_CLIENT_THERMAL PANEL_EVENT_NOTIFIER_CLIENT_SECONDARY_LINKPOWER
++#endif
++
++#if defined(CONFIG_DRM_PANEL)
++static struct drm_panel *prim_panel;
++#endif
++#define BOOST_BUFFER_SIZE 128
++#define BOARD__BUFFER_SIZE 128
++struct mi_thermal_device  {
++	struct device *dev;
++	const struct class *class;
++	struct attribute_group attrs;
++};
++
++struct freq_table {
++	u32 frequency;
++};
++
++struct cpufreq_device {
++	int id;
++	unsigned int cpufreq_state;
++	unsigned int max_level;
++	struct freq_table *freq_table;	/* In descending order */
++	struct cpufreq_policy *policy;
++	struct list_head node;
++	struct freq_qos_request *qos_req;
++};
++
++
++static struct mi_thermal_device mi_thermal_dev;
++static int screen_state = 0;
++static int screen_light = 0;
++static int screen_last_status = 0;
++static void *cookie = NULL;
++
++
++static atomic_t temp_state = ATOMIC_INIT(0);
++static atomic_t switch_mode = ATOMIC_INIT(-1);
++static char boost_buf[128];
++const char *board_sensor;
++static char board_sensor_temp[128];
++static LIST_HEAD(cpufreq_dev_list);
++static DEFINE_MUTEX(cpufreq_list_lock);
++static DEFINE_PER_CPU(struct freq_qos_request, qos_req);
++
++static struct workqueue_struct *screen_state_wq;
++static struct delayed_work screen_state_dw;
++
++static int cpufreq_set_level(struct cpufreq_device *cdev,
++		unsigned long state)
++{
++	/* Request state should be less than max_level */
++	if (WARN_ON(state > cdev->max_level))
++		return -EINVAL;
++
++	/* Check if the old cooling action is same as new cooling action */
++	if (cdev->cpufreq_state == state)
++		return 0;
++
++	cdev->cpufreq_state = state;
++	return freq_qos_update_request(cdev->qos_req,cdev->freq_table[state].frequency);
++}
++
++void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq)
++{
++	struct cpufreq_device *cpufreq_dev;
++	unsigned int level = 0;
++
++	list_for_each_entry(cpufreq_dev, &cpufreq_dev_list, node) {
++		if (cpufreq_dev->id == cpu) {
++			for (level = 0; level <= cpufreq_dev->max_level; level++) {
++				int target_freq = cpufreq_dev->freq_table[level].frequency;
++				if (max_freq >= target_freq) {
++					cpufreq_set_level(cpufreq_dev, level);
++					break;
++				}
++			}
++			break;
++		}
++	}
++}
++
++static unsigned int find_next_max(struct cpufreq_frequency_table *table,
++		unsigned int prev_max)
++{
++	struct cpufreq_frequency_table *pos;
++	unsigned int max = 0;
++	cpufreq_for_each_valid_entry(pos, table) {
++		if (pos->frequency > max && pos->frequency < prev_max)
++			max = pos->frequency;
++	}
++	return max;
++}
++
++static int cpu_thermal_init(void)
++{
++	int cpu, ret;
++	struct cpufreq_policy *policy;
++	struct freq_qos_request *req;
++
++	for_each_possible_cpu(cpu) {
++		unsigned int i;
++		unsigned int freq;
++		struct cpufreq_device *cpufreq_dev;
++
++		req = &per_cpu(qos_req, cpu);
++		policy = cpufreq_cpu_get(cpu);
++		if (!policy) {
++			pr_err("%s: cpufreq policy not found for cpu%d\n",
++					__func__, cpu);
++			return -ESRCH;
++		}
++		printk(KERN_ERR "%s cpu=%d\n", __func__, cpu);
++
++		i = cpufreq_table_count_valid_entries(policy);
++		if (!i) {
++			pr_debug("%s: CPUFreq table not found or has no valid entries\n",
++					__func__);
++			return -ENODEV;
++		}
++
++		cpufreq_dev = kzalloc(sizeof(*cpufreq_dev), GFP_KERNEL);
++		if (!cpufreq_dev)
++			return -ENOMEM;
++
++		cpufreq_dev->policy = policy;
++		cpufreq_dev->qos_req = req;
++		/* max_level is an index, not a counter */
++		cpufreq_dev->max_level = i - 1;
++		cpufreq_dev->id = policy->cpu;
++
++		cpufreq_dev->freq_table = kmalloc_array(i,
++				sizeof(*cpufreq_dev->freq_table),
++				GFP_KERNEL);
++		if (!cpufreq_dev->freq_table)
++			return -ENOMEM;
++
++		/* Fill freq-table in descending order of frequencies */
++		for (i = 0, freq = -1; i <= cpufreq_dev->max_level; i++) {
++			freq = find_next_max(policy->freq_table, freq);
++			cpufreq_dev->freq_table[i].frequency = freq;
++
++			/* Warn for duplicate entries */
++			if (!freq)
++				pr_warn("%s: table has duplicate entries\n", __func__);
++			else
++				pr_debug("%s: freq:%u KHz\n", __func__, freq);
++		}
++
++		ret = freq_qos_add_request(&policy->constraints,
++				cpufreq_dev->qos_req, FREQ_QOS_MAX,
++				cpufreq_dev->freq_table[0].frequency);
++		if (ret < 0) {
++			pr_err("%s: Failed to add freq constraint (%d)\n", __func__,
++					ret);
++			return ret;
++		}
++		mutex_lock(&cpufreq_list_lock);
++		list_add(&cpufreq_dev->node, &cpufreq_dev_list);
++		mutex_unlock(&cpufreq_list_lock);
++	}
++	return ret;
++}
++
++static void destory_thermal_cpu(void){
++	struct cpufreq_device *priv, *tmp;
++	list_for_each_entry_safe(priv, tmp, &cpufreq_dev_list, node) {
++		freq_qos_remove_request(priv->qos_req);
++		list_del(&priv->node);
++		kfree(priv->freq_table);
++		kfree(priv);
++	}
++}
++
++	static ssize_t
++thermal_temp_state_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	return snprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&temp_state));
++}
++
++	static ssize_t
++thermal_temp_state_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t len)
++{
++	int val = -1;
++
++	val = simple_strtol(buf, NULL, 10);
++
++	atomic_set(&temp_state, val);
++
++	return len;
++}
++
++static DEVICE_ATTR(temp_state, 0664,
++		thermal_temp_state_show, thermal_temp_state_store);
++
++	static ssize_t
++cpu_limits_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	return 0;
++}
++
++	static ssize_t
++cpu_limits_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t len)
++{
++	unsigned int cpu;
++	unsigned int max;
++
++	if (sscanf(buf, "cpu%u %u", &cpu, &max) != 2) {
++		pr_err("input param error, can not prase param\n");
++		return -EINVAL;
++	}
++	cpu_limits_set_level(cpu, max);
++
++	return len;
++}
++
++static DEVICE_ATTR(cpu_limits, 0664,
++		cpu_limits_show, cpu_limits_store);
++
++static ssize_t thermal_screen_state_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	return snprintf(buf, PAGE_SIZE, "%d\n", screen_state);
++}
++
++static DEVICE_ATTR(screen_state, 0664,
++		thermal_screen_state_show, NULL);
++
++	static ssize_t
++thermal_sconfig_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	return snprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&switch_mode));
++}
++
++	static ssize_t
++thermal_sconfig_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t len)
++{
++	int val = -1;
++
++	val = simple_strtol(buf, NULL, 10);
++
++	atomic_set(&switch_mode, val);
++
++	return len;
++}
++
++	static ssize_t
++thermal_boost_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	return snprintf(buf, PAGE_SIZE, boost_buf);
++}
++
++	static ssize_t
++thermal_boost_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t len)
++{
++	int ret;
++	ret = snprintf(boost_buf, BOOST_BUFFER_SIZE, buf);
++	return len;
++}
++
++static DEVICE_ATTR(boost, 0644,
++		thermal_boost_show, thermal_boost_store);
++
++static DEVICE_ATTR(sconfig, 0664,
++		thermal_sconfig_show, thermal_sconfig_store);
++
++static ssize_t
++thermal_board_sensor_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	if (!board_sensor)
++		board_sensor = "invalid";
++
++	return snprintf(buf, PAGE_SIZE, "%s", board_sensor);
++}
++
++static DEVICE_ATTR(board_sensor, 0664,
++		thermal_board_sensor_show, NULL);
++
++static ssize_t
++thermal_board_sensor_temp_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	return snprintf(buf, PAGE_SIZE, board_sensor_temp);
++}
++
++static ssize_t
++thermal_board_sensor_temp_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t len)
++{
++	snprintf(board_sensor_temp, BOARD__BUFFER_SIZE, buf);
++
++	return len;
++}
++
++static DEVICE_ATTR(board_sensor_temp, 0664,
++		thermal_board_sensor_temp_show, thermal_board_sensor_temp_store);
++
++static int of_parse_thermal_message(void)
++{
++	struct device_node *np;
++
++	np = of_find_node_by_name(NULL, "thermal-message");
++	if (!np)
++		return -EINVAL;
++
++	if (of_property_read_string(np, "board-sensor", &board_sensor))
++		return -EINVAL;
++
++	pr_info("%s board sensor: %s\n", __func__, board_sensor);
++
++	return 0;
++}
++
++static struct attribute *mi_thermal_dev_attr_group[] = {
++	&dev_attr_temp_state.attr,
++	&dev_attr_cpu_limits.attr,
++	&dev_attr_sconfig.attr,
++	&dev_attr_screen_state.attr,
++	&dev_attr_boost.attr,
++	&dev_attr_board_sensor.attr,
++	&dev_attr_board_sensor_temp.attr,
++	NULL,
++};
++static const char *get_screen_state_name(int mode)
++{
++	switch (mode) {
++		case DRM_PANEL_EVENT_UNBLANK:
++			return "On";
++		case DRM_PANEL_EVENT_BLANK_LP:
++			return "Doze";
++		case DRM_PANEL_EVENT_BLANK:
++			return "Off";
++		default:
++			return "Unknown";
++	}
++}
++
++static void screen_state_for_thermal_callback(enum panel_event_notifier_tag tag,
++		struct panel_event_notification *notification, void *client_data)
++{
++	if (!notification) {
++		printk(KERN_ERR "%s:Invalid notification\n", __func__);
++		return;
++	}
++
++	if(notification->notif_data.early_trigger) {
++		return;
++	}
++	if(tag == PANEL_EVENT_NOTIFICATION_PRIMARY){
++		switch (notification->notif_type) {
++			case DRM_PANEL_EVENT_UNBLANK:
++				screen_light = screen_light | 0x1;
++				break;
++			case DRM_PANEL_EVENT_BLANK:
++			case DRM_PANEL_EVENT_BLANK_LP:
++				screen_light = screen_light & 0x2;
++				break;
++			case DRM_PANEL_EVENT_FPS_CHANGE:
++				return;
++			default:
++				return;
++		}
++		printk(KERN_ERR "%s: %s, screen_light = %d, %s\n", __func__,
++				get_screen_state_name(notification->notif_type),
++				screen_light, board_sensor_temp);
++	}
++	if (screen_light)
++	{
++		screen_state = 1;
++		printk(KERN_ERR "%s: screen_light = %d, so screen_state = %d, %s\n", __func__,
++			screen_light, screen_state, board_sensor_temp);
++	}
++	else
++	{
++		screen_state = 0;
++		printk(KERN_ERR "%s: screen_light = %d, so screen_state = %d, %s\n", __func__,
++			screen_light, screen_state, board_sensor_temp);
++	}
++	if (screen_last_status != screen_state) {
++		sysfs_notify(&mi_thermal_dev.dev->kobj, NULL, "screen_state");
++		screen_last_status = screen_state;
++	}
++}
++
++static int thermal_check_panel(struct device_node *np)
++{
++	int i;
++	int count;
++	struct device_node *node;
++	struct drm_panel *panel;
++
++	count = of_count_phandle_with_args(np, "panel", NULL);
++	printk(KERN_ERR "%s: count of panel in node is: %d\n",__func__ ,count);
++	if (count <= 0){
++		goto out;
++        }
++
++	for (i = 0; i < count; i++) {
++		node = of_parse_phandle(np, "panel", i);
++		printk(KERN_ERR "%s: try to add of node panel: %s\n",__func__ ,node);
++		panel = of_drm_find_panel(node);
++		of_node_put(node);
++		if (!IS_ERR(panel)) {
++			prim_panel = panel;
++                  	break;
++		}else{
++			prim_panel = NULL;
++		}
++	}
++	if (PTR_ERR(prim_panel) == -EPROBE_DEFER) {
++		pr_err("%s ERROR: Cannot fine prim_panel of node!", __func__);
++	}
++	printk(KERN_ERR "%s: count of panel in node PTR_ERR_prim_panel  is: %d\n",__func__ , PTR_ERR(prim_panel));
++out:
++	return 0;
++}
++
++static int mi_probe_get_max_state(struct thermal_cooling_device *cdev, unsigned long *s)
++{
++	*s = 0;
++	return 0;
++}
++
++static int mi_probe_get_cur_state(struct thermal_cooling_device *cdev, unsigned long *s)
++{
++	*s = 0;
++	return 0;
++}
++
++static int mi_probe_set_cur_state(struct thermal_cooling_device *cdev, unsigned long s)
++{
++	return 0;
++}
++
++static const struct thermal_cooling_device_ops mi_thermal_probe_ops = {
++	.get_max_state = mi_probe_get_max_state,
++	.get_cur_state = mi_probe_get_cur_state,
++	.set_cur_state = mi_probe_set_cur_state,
++};
++
++static void create_thermal_message_node(void)
++{
++	int ret = 0;
++	struct thermal_cooling_device *probe_cdev;
++	const struct class *cls = NULL;
++
++	probe_cdev = thermal_cooling_device_register("mi-thermal-probe", NULL,
++						     &mi_thermal_probe_ops);
++	if (!IS_ERR(probe_cdev)) {
++		cls = probe_cdev->device.class;
++		thermal_cooling_device_unregister(probe_cdev);
++	} else {
++		pr_err("%s: failed to query thermal class: %ld\n", __func__,
++		       PTR_ERR(probe_cdev));
++	}
++	if (!mi_thermal_dev.class && cls) {
++		mi_thermal_dev.class = cls;
++		mi_thermal_dev.dev = device_create(mi_thermal_dev.class, NULL, 'H', NULL, "thermal_message");
++		if (IS_ERR_OR_NULL(mi_thermal_dev.dev)) {
++			pr_err("%s create device dev err\n", __func__);
++			mi_thermal_dev.dev = NULL;
++			return;
++		}
++		mi_thermal_dev.attrs.attrs = mi_thermal_dev_attr_group;
++		ret = sysfs_create_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);
++		if (ret) {
++			pr_err("%s ERROR: Cannot create sysfs structure!:%d\n", __func__, ret);
++			return;
++		}
++	}
++}
++
++static void destroy_thermal_message_node(void)
++{
++	printk(KERN_ERR "%s:destroy_thermal_message_node", __func__);
++	if (mi_thermal_dev.dev)
++		sysfs_remove_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);
++	if (NULL != mi_thermal_dev.class){
++		device_destroy(mi_thermal_dev.class,'H');
++		mi_thermal_dev.class = NULL;
++		mi_thermal_dev.dev = NULL;
++	}
++}
++
++static void screen_state_check(struct work_struct *work)
++{
++#if defined(CONFIG_OF) && defined(CONFIG_DRM_PANEL)
++	struct device_node *node;
++	void *pvt_data = NULL;
++	int error = 0;
++	static int retry_count = 10;
++
++	node = of_find_node_by_name(NULL, "thermal-screen");
++	if (!node) {
++		pr_err("%s ERROR: Cannot find node with panel!", __func__);
++		return;
++	}
++
++	error = thermal_check_panel(node);
++	if (prim_panel) {
++		if (!cookie)
++		{
++		cookie = panel_event_notifier_register(PANEL_EVENT_NOTIFICATION_PRIMARY,
++				PANEL_EVENT_NOTIFIER_CLIENT_THERMAL, prim_panel,
++				screen_state_for_thermal_callback, pvt_data);
++		if (IS_ERR(cookie))
++			printk(KERN_ERR "%s:Failed to register for prim_panel events\n", __func__);
++		else
++			printk(KERN_ERR "%s:prim_panel_event_notifier_register register succeed\n", __func__);
++		}
++	} else if (retry_count > 0) {
++		printk(KERN_ERR "%s:prim_panel is NULL Failed to register for panel events\n", __func__);
++		retry_count--;
++		queue_delayed_work(screen_state_wq, &screen_state_dw, 5 * HZ);
++	}
++#endif
++}
++
++static int __init mi_thermal_interface_init(void)
++{
++	int result;
++
++#if defined(CONFIG_OF) && defined(CONFIG_DRM_PANEL)
++	screen_state_wq = create_singlethread_workqueue("screen_state_wq");
++	if (screen_state_wq) {
++		INIT_DELAYED_WORK(&screen_state_dw, screen_state_check);
++		queue_delayed_work(screen_state_wq, &screen_state_dw, 5 * HZ);
++	}
++#endif
++
++	cpu_thermal_init();
++	result = of_parse_thermal_message();
++	if (result)
++		printk(KERN_ERR "%s:Thermal: Can not parse thermal message node, return %d\n", __func__,result);
++	create_thermal_message_node();
++
++	return 0;
++}
++
++static void __exit mi_thermal_interface_exit(void)
++{
++#if defined(CONFIG_OF) && defined(CONFIG_DRM_PANEL)
++	if (screen_state_wq) {
++		cancel_delayed_work_sync(&screen_state_dw);
++		destroy_workqueue(screen_state_wq);
++	}
++
++	if (prim_panel && !IS_ERR(cookie)) {
++		panel_event_notifier_unregister(cookie);
++	} else {
++		printk(KERN_ERR "%s:prim_panel_event_notifier_unregister falt\n", __func__);
++	}
++#endif
++	destroy_thermal_message_node();
++	destory_thermal_cpu();
++}
++
++module_init(mi_thermal_interface_init);
++module_exit(mi_thermal_interface_exit);
++
++MODULE_AUTHOR("Xiaomi thermal team");
++MODULE_DESCRIPTION("Xiaomi thermal control  interface");
++MODULE_LICENSE("GPL v2");
+diff --git a/tree/drivers/thermal/qcom/tsens-v2.c b/tree/drivers/thermal/qcom/tsens-v2.c
+index e3df100..970cc77 100644
+--- a/tree/drivers/thermal/qcom/tsens-v2.c
++++ b/tree/drivers/thermal/qcom/tsens-v2.c
+@@ -142,3 +142,10 @@ struct tsens_plat_data data_8996 = {
+ 	.feat		= &tsens_v2_feat,
+ 	.fields	= tsens_v2_regfields,
+ };
++
++struct tsens_plat_data data_tsens24xx = {
++	.num_sensors	= 16,
++	.ops		= &ops_generic_v2,
++	.feat		= &tsens_v2_feat,
++	.fields	= tsens_v2_regfields,
++};
+diff --git a/tree/drivers/thermal/qcom/tsens.c b/tree/drivers/thermal/qcom/tsens.c
+index cab8325..acdbc46 100644
+--- a/tree/drivers/thermal/qcom/tsens.c
++++ b/tree/drivers/thermal/qcom/tsens.c
+@@ -970,7 +970,7 @@ static void tsens_check_persist_data_feature(struct tsens_priv *priv,
+ 	}
+ }
+ 
+-int __init init_common(struct tsens_priv *priv)
++int init_common(struct tsens_priv *priv)
+ {
+ 	void __iomem *tm_base, *srot_base;
+ 	struct device *dev = priv->dev;
+@@ -986,7 +986,12 @@ int __init init_common(struct tsens_priv *priv)
+ 	if (op->num_resources > 1) {
+ 		/* DT with separate SROT and TM address space */
+ 		priv->tm_offset = 0;
+-		res = platform_get_resource(op, IORESOURCE_MEM, 1);
++		res = platform_get_resource_byname(op, IORESOURCE_MEM, "srot");
++		if (!res)
++			res = platform_get_resource_byname(op, IORESOURCE_MEM,
++							 "tsens_srot_physical");
++		if (!res)
++			res = platform_get_resource(op, IORESOURCE_MEM, 1);
+ 		srot_base = devm_ioremap_resource(dev, res);
+ 		if (IS_ERR(srot_base)) {
+ 			ret = PTR_ERR(srot_base);
+@@ -1005,7 +1010,12 @@ int __init init_common(struct tsens_priv *priv)
+ 	}
+ 
+ 	if (tsens_version(priv) >= VER_0_1) {
+-		res = platform_get_resource(op, IORESOURCE_MEM, 0);
++		res = platform_get_resource_byname(op, IORESOURCE_MEM, "tm");
++		if (!res)
++			res = platform_get_resource_byname(op, IORESOURCE_MEM,
++							 "tsens_tm_physical");
++		if (!res)
++			res = platform_get_resource(op, IORESOURCE_MEM, 0);
+ 		tm_base = devm_ioremap_resource(dev, res);
+ 		if (IS_ERR(tm_base)) {
+ 			ret = PTR_ERR(tm_base);
+@@ -1234,6 +1244,9 @@ static const struct of_device_id tsens_table[] = {
+ 	}, {
+ 		.compatible = "qcom,tsens-v2",
+ 		.data = &data_tsens_v2,
++	}, {
++		.compatible = "qcom,tsens24xx",
++		.data = &data_tsens24xx,
+ 	},
+ 	{}
+ };
+@@ -1256,7 +1269,18 @@ static int tsens_register_irq(struct tsens_priv *priv, char *irqname,
+ 	if (!pdev)
+ 		return -ENODEV;
+ 
+-	irq = platform_get_irq_byname(pdev, irqname);
++	irq = platform_get_irq_byname_optional(pdev, irqname);
++	if (irq == -ENXIO) {
++		const char *alt_irqname = NULL;
++
++		if (!strcmp(irqname, "uplow"))
++			alt_irqname = "tsens-upper-lower";
++		else if (!strcmp(irqname, "critical"))
++			alt_irqname = "tsens-critical";
++
++		if (alt_irqname)
++			irq = platform_get_irq_byname_optional(pdev, alt_irqname);
++	}
+ 	if (irq < 0) {
+ 		ret = irq;
+ 		/* For old DTs with no IRQ defined */
+@@ -1524,7 +1548,7 @@ static void tsens_remove(struct platform_device *pdev)
+ 
+ static struct platform_driver tsens_driver = {
+ 	.probe = tsens_probe,
+-	.remove_new = tsens_remove,
++	.remove = tsens_remove,
+ 	.driver = {
+ 		.name = "qcom-tsens",
+ 		.pm	= &tsens_pm_ops,
+diff --git a/tree/drivers/thermal/qcom/tsens.h b/tree/drivers/thermal/qcom/tsens.h
+index 41ffe09..c360d97 100644
+--- a/tree/drivers/thermal/qcom/tsens.h
++++ b/tree/drivers/thermal/qcom/tsens.h
+@@ -723,6 +723,6 @@ extern struct tsens_plat_data data_8226, data_8909, data_8916, data_8939, data_8
+ extern struct tsens_plat_data data_tsens_v1, data_8976, data_8956;
+ 
+ /* TSENS v2 targets */
+-extern struct tsens_plat_data data_8996, data_ipq8074, data_tsens_v2;
++extern struct tsens_plat_data data_8996, data_ipq8074, data_tsens_v2, data_tsens24xx;
+ 
+ #endif /* __QCOM_TSENS_H__ */

@@ -1,0 +1,59 @@
+From 271a93571bcfb9c024ab22d4fa2bdc8e6493875f Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 20:50:43 +0300
+Subject: [PATCH 09/11] soc: wake from the glink receive only for modem data
+
+
+diff --git a/tree/drivers/rpmsg/qcom_glink_native.c b/tree/drivers/rpmsg/qcom_glink_native.c
+index fd5d683..a036759 100755
+--- a/tree/drivers/rpmsg/qcom_glink_native.c
++++ b/tree/drivers/rpmsg/qcom_glink_native.c
+@@ -1616,12 +1616,6 @@ void qcom_glink_native_rx(struct qcom_glink *glink)
+ 	int retry = 0;
+ 	int ret = 0;
+ 
+-	if (should_wake) {
+-		dev_dbg(glink->dev, "%s: wakeup\n", __func__);
+-		glink_resume_pkt = true;
+-		should_wake = false;
+-		pm_system_wakeup();
+-	}
+ 	/* To wakeup any blocking writers */
+ 	wake_up_all(&glink->tx_avail_notify);
+ 
+@@ -1652,9 +1646,23 @@ void qcom_glink_native_rx(struct qcom_glink *glink)
+ 			break;
+ 		case GLINK_CMD_TX_DATA:
+ 		case GLINK_CMD_TX_DATA_CONT:
++			if (should_wake && !glink->intentless &&
++			    glink->name && !strcmp(glink->name, "modem")) {
++				dev_dbg(glink->dev, "%s: wakeup\n", __func__);
++				glink_resume_pkt = true;
++				should_wake = false;
++				pm_system_wakeup();
++			}
+ 			ret = qcom_glink_rx_data(glink, avail, iters);
+ 			break;
+ 		case GLINK_CMD_TX_DATA_ZERO_COPY:
++			if (should_wake && !glink->intentless &&
++			    glink->name && !strcmp(glink->name, "modem")) {
++				dev_dbg(glink->dev, "%s: wakeup\n", __func__);
++				glink_resume_pkt = true;
++				should_wake = false;
++				pm_system_wakeup();
++			}
+ 			ret = qcom_glink_rx_data_zero_copy(glink, avail);
+ 			break;
+ 		case GLINK_CMD_READ_NOTIF:
+diff --git a/tree/drivers/rpmsg/qcom_glink_rpm.c b/tree/drivers/rpmsg/qcom_glink_rpm.c
+index 5c2a5bc..c4f45d5 100644
+--- a/tree/drivers/rpmsg/qcom_glink_rpm.c
++++ b/tree/drivers/rpmsg/qcom_glink_rpm.c
+@@ -387,7 +387,6 @@ static struct platform_driver glink_rpm_driver = {
+ 	.driver = {
+ 		.name = "qcom_glink_rpm",
+ 		.of_match_table = glink_rpm_of_match,
+-		.pm = &glink_native_pm_ops,
+ 	},
+ };
+ 

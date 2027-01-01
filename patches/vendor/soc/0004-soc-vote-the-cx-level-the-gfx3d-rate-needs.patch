@@ -1,0 +1,48 @@
+From 7c577b8f295e346627f348ac0d2de37a68745004 Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 20:50:43 +0300
+Subject: [PATCH 03/11] soc: vote the CX level the gfx3d rate needs
+
+
+diff --git a/tree/drivers/clk/qcom/clk-regmap.c b/tree/drivers/clk/qcom/clk-regmap.c
+index 878a5f0..1e7dd44 100644
+--- a/tree/drivers/clk/qcom/clk-regmap.c
++++ b/tree/drivers/clk/qcom/clk-regmap.c
+@@ -197,7 +197,7 @@ int clk_prepare_regmap(struct clk_hw *hw)
+ {
+ 	struct clk_regmap *rclk = to_clk_regmap(hw);
+ 	unsigned long rate = clk_hw_get_rate(hw);
+-	int vdd_level;
++	int vdd_level, ret;
+ 
+ 	if (!rclk->vdd_data.rate_max)
+ 		return 0;
+@@ -206,12 +206,24 @@ int clk_prepare_regmap(struct clk_hw *hw)
+ 	if (vdd_level < 0)
+ 		return vdd_level;
+ 
+-	if (rclk->vdd_data.vdd_level == 0)
++	if (rclk->vdd_data.vdd_level == 0) {
+ 		rclk->vdd_data.vdd_level = vdd_level;
++	} else if (vdd_level > rclk->vdd_data.vdd_level) {
++		/*
++		 * tapas: the cached level can lag the rate the clock was moved
++		 * to while it was off, because a few vendor paths program the
++		 * RCG without going through clk_set_rate(). Vote what the
++		 * current rate needs and drop the stale vote rather than only
++		 * warning about the mismatch: warning left the GPU running at
++		 * 1.1 GHz with a TURBO instead of TURBO_L1 CX vote.
++		 */
++		ret = clk_vote_vdd_level(&rclk->vdd_data, vdd_level);
++		if (ret)
++			return ret;
+ 
+-	WARN(vdd_level > rclk->vdd_data.vdd_level,
+-	     "%s level:%d > vdd_level:%d\n", clk_hw_get_name(hw),
+-	     vdd_level, rclk->vdd_data.vdd_level);
++		clk_unvote_vdd_level(&rclk->vdd_data, rclk->vdd_data.vdd_level);
++		rclk->vdd_data.vdd_level = vdd_level;
++	}
+ 
+ 	return clk_vote_vdd_level(&rclk->vdd_data, rclk->vdd_data.vdd_level);
+ }

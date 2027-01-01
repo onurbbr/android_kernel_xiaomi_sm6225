@@ -1,0 +1,18 @@
+From 7dd2ff91d3e84b1355bc692777322360a64861da Mon Sep 17 00:00:00 2001
+From: onurbbr <onurbuber@engineer.com>
+Date: Thu, 31 Dec 2026 20:50:43 +0300
+Subject: [PATCH 07/11] soc: build the vendor SPI controller
+
+
+diff --git a/tree/Kbuild b/tree/Kbuild
+index 97d5fa3..833a3ab 100644
+--- a/tree/Kbuild
++++ b/tree/Kbuild
+@@ -806,4 +806,7 @@ usb_f_gsi-y := drivers/usb/gadget/function/f_gsi.o drivers/usb/gadget/function/r
+ CFLAGS_drivers/usb/gadget/function/f_gsi.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
+ CFLAGS_drivers/usb/gadget/function/rndis.o += -I$(M)/drivers/usb/gadget/function $(SOC_COMMON_INC)
+ 
++obj-m += spi-msm-geni.o
++spi-msm-geni-y := drivers/spi/spi-msm-geni.o
++CFLAGS_drivers/spi/spi-msm-geni.o += -I$(M)/drivers/spi -I$(M)/include $(SOC_COMMON_INC)
+ 
