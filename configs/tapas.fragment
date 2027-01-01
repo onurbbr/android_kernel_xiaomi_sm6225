@@ -1,0 +1,136 @@
+# tapas / topaz (SM6225, khaje) board fragment for the Linux 7.3 dev
+# branch.
+#
+# build.sh starts from arch/arm64/configs/gki_defconfig, merges this
+# file, then merges the fragment of each selected feature group (CONFIG_KSU,
+# CONFIG_KSU_SUSFS*, ...).  Everything here is a Qualcomm driver or board
+# requirement the GKI defconfig does not enable, or a deliberate deviation
+# from it.
+
+# --- boot / build basics -------------------------------------------------
+# Keep the gki_defconfig cmdline except arm64.no32bit_el0, which the 7.3
+# legacy builds dropped.
+CONFIG_CMDLINE="console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.stacktrace=off kvm-arm.mode=protected bootconfig"
+CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
+# CONFIG_CC_OPTIMIZE_FOR_SIZE is not set
+# CONFIG_UBSAN is not set
+# CONFIG_STATIC_USERMODEHELPER is not set
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_DEBUG_INFO_BTF_MODULES=y
+CONFIG_MODULE_ALLOW_BTF_MISMATCH=y
+# clang 22/LLVM kCFI normalises integer call targets for the vendor modules.
+CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y
+# modules are signed by build.sh with certs/signing_key.pem; embed the same
+# certificate so the kernel verifies them instead of tainting itself.
+CONFIG_SYSTEM_TRUSTED_KEYS="certs/signing_key.pem"
+CONFIG_SECURITY_SELINUX_BOOTPARAM=y
+CONFIG_MEMCG_V1=y
+CONFIG_CHR_DEV_SG=y
+CONFIG_SYNC_FILE=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
+CONFIG_ASHMEM=y
+CONFIG_UIO=y
+CONFIG_POWER_RESET_MSM=y
+CONFIG_QCOM_KRYO_L2_ACCESSORS=y
+
+# --- SM6225 / Khaje GKI helpers (out-of-tree soc/techpack dependencies) --
+# Khaje registers its clocks, interconnect providers, RPM glink, MPM and
+# remoteproc through the Qualcomm drivers in the soc tree, which are built
+# as modules in vendor_boot.  The in-tree copies of the drivers the soc tree
+# already supplies (SMEM, SCM, SMP2P, TZMEM, PIL info, MDT loader, remoteproc,
+# UFS/SDHCI) stay unset so the vendor modules are the only ones.
+CONFIG_COMMON_CLK_QCOM=m
+CONFIG_QCOM_CLK_SMD_RPM=m
+CONFIG_QCOM_SMD_RPM=m
+CONFIG_REGULATOR_QCOM_SMD_RPM=m
+CONFIG_QCOM_APCS_IPC=m
+CONFIG_QCOM_BAM_DMA=m
+CONFIG_QCOM_MPM=m
+CONFIG_QCOM_PMIC_GLINK=m
+CONFIG_UCSI_PMIC_GLINK=m
+CONFIG_QCOM_QMI_HELPERS=m
+CONFIG_QCOM_PDR_HELPERS=m
+CONFIG_QCOM_PDR_MSG=m
+CONFIG_QCOM_PD_MAPPER=m
+CONFIG_RPMSG_QCOM_GLINK=m
+CONFIG_RPMSG_QCOM_GLINK_RPM=m
+CONFIG_QRTR=m
+CONFIG_QRTR_SMD=m
+CONFIG_HWSPINLOCK_QCOM=m
+CONFIG_NVMEM_QCOM_QFPROM=m
+CONFIG_INTERCONNECT_QCOM=y
+CONFIG_INTERCONNECT_CLK=m
+CONFIG_INTERCONNECT_QCOM_BENGAL=m
+CONFIG_INTERCONNECT_QCOM_SM6115=m
+CONFIG_INTERCONNECT_QCOM_SMD_RPM=m
+CONFIG_MMC_CQHCI=m
+CONFIG_IIO_BUFFER_CB=m
+CONFIG_IR_SPI=m
+CONFIG_LEDS_GPIO=m
+CONFIG_SPI_SPIDEV=y
+CONFIG_USB_EHSET_TEST_FIXTURE=m
+CONFIG_CPU_FREQ_GOV_ONDEMAND=m
+CONFIG_CPU_FREQ_GOV_USERSPACE=m
+
+# --- storage / memory ----------------------------------------------------
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+# CONFIG_ZRAM_DEF_COMP_LZORLE is not set
+CONFIG_ZRAM_DEF_COMP="lz4"
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+CONFIG_EROFS_FS=y
+CONFIG_EROFS_FS_ZIP=y
+CONFIG_EROFS_FS_ZIP_ZSTD=y
+CONFIG_MTD=m
+CONFIG_MTD_BLKDEVS=m
+CONFIG_MTD_BLOCK=m
+CONFIG_MTD_BLOCK2MTD=m
+CONFIG_MTD_OF_PARTS=m
+CONFIG_MTD_OOPS=m
+
+# --- USB -----------------------------------------------------------------
+CONFIG_USB_DWC3=y
+CONFIG_TYPEC=y
+CONFIG_TYPEC_TCPM=y
+
+# --- WLAN / Bluetooth ----------------------------------------------------
+CONFIG_CFG80211=m
+CONFIG_CFG80211_DEFAULT_PS=y
+CONFIG_CFG80211_CRDA_SUPPORT=y
+CONFIG_CFG80211_REQUIRE_SIGNED_REGDB=y
+CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS=y
+CONFIG_RFKILL=m
+CONFIG_BT=m
+CONFIG_BT_HCIUART=m
+CONFIG_BT_HCIUART_QCA=y
+
+# --- Android -------------------------------------------------------------
+CONFIG_EXTENDED_MODVERSIONS=y
+CONFIG_DMABUF_HEAPS=y
+
+# --- memory and networking tuning ----------------------------------------
+CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
+# CONFIG_RCU_LAZY_DEFAULT_OFF is not set
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_SCH_DEFAULT=y
+CONFIG_DEFAULT_FQ=y
+CONFIG_DEFAULT_NET_SCH="fq"
+
+# --- deviations from gki_defconfig ---------------------------------------
+# gki_defconfig enables CAKE; the board does not use it.
+# CONFIG_NET_SCH_CAKE is not set
+
+# --- explicitly disabled upstream QCOM / legacy modules -------------------
+# Provided by the out-of-tree soc/ tree or unsupported on SM6225.
+# CONFIG_CORESIGHT is not set
+# CONFIG_BATTERY_QCOM_BATTMGR is not set
+# CONFIG_QCOM_RPMPD is not set
+# CONFIG_QCOM_TSENS is not set
+# CONFIG_QCOM_SMEM is not set
+# CONFIG_QCOM_SCM is not set
+# CONFIG_QCOM_SYSMON is not set
+# CONFIG_SPMI_PMIC_CLKDIV is not set
+# CONFIG_SPI_QPIC_SNAND is not set
