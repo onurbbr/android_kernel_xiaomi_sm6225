@@ -1,0 +1,8 @@
+# The driver is built in: the manager communicates over the supercall ABI and
+# needs the driver present before userspace starts.
+CONFIG_KSU=y
+# Android 15 init runs in its own mount namespace; the always-threaded
+# throne tracker scans from a kthread in kthreadd's namespace where /data is
+# not mounted, so the manager APK is never crowned.  Use the upstream
+# task_work scan that runs in the renamer's (system_server) namespace.
+# CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED is not set
